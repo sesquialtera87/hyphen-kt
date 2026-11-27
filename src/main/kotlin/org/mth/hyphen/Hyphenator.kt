@@ -36,17 +36,22 @@ import java.util.concurrent.ConcurrentHashMap
  *
  * @author Mattia Marelli
  */
-class Hyphenator private constructor(val language: HyphenationLanguage) {
+class Hyphenator private constructor(
+    val language: HyphenationLanguage,
+    /**
+     * The data this instance was built from (snapshot of [HyphenationLanguage.data]).
+     */
+    val data: HyphenationData,
+) {
 
-    private val trie: TrieNode
-    private val leftMin: Int
-    private val rightMin: Int
+    private val trie: TrieNode = createTrie(data.patternsByLength)
+    private val leftMin: Int = data.leftMin
+    private val rightMin: Int = data.rightMin
 
     /**
-     * `true` if the language patterns contain rules involving the apostrophe (e.g. Italian `2'2`, `2d'`),
-     * i.e. words with elision such as `dell'anima` must be hyphenated as a whole.
+     * See [HyphenationData.patternsHandleApostrophe].
      */
-    val patternsHandleApostrophe: Boolean
+    val patternsHandleApostrophe: Boolean get() = data.patternsHandleApostrophe
 
     /**
      * Cache of pattern results (break offsets) keyed by lower-cased word. When it exceeds [CACHE_SIZE] it is
@@ -54,22 +59,6 @@ class Hyphenator private constructor(val language: HyphenationLanguage) {
      * Exceptions are not cached: they can change at runtime and their lookup is already a hash map access.
      */
     private val cache = ConcurrentHashMap<String, IntArray>()
-
-    init {
-        // Load the asset BEFORE reading leftMin/rightMin, which the asset may override
-        if (!language.isInitialized) {
-            initializePattern(language)
-        }
-
-        val patternsMap = checkNotNull(language.patterns) {
-            "Hyphenation patterns for language ${language.code} are not available" // NON-NLS
-        }
-
-        leftMin = language.leftMin
-        rightMin = language.rightMin
-        trie = createTrie(patternsMap)
-        patternsHandleApostrophe = patternsMap.values.any { '\'' in it }
-    }
 
     /**
      * Segments [word] into syllables.
@@ -109,7 +98,7 @@ class Hyphenator private constructor(val language: HyphenationLanguage) {
         val key = String(chars, 1, len) // same as hyphenationKey(word)
 
         // 1. Exceptions: user-defined first, then the language dictionary
-        val exception = UserExceptionManager.find(language, key) ?: language.getException(key)
+        val exception = UserExceptionManager.find(language, key) ?: data.getException(key)
         if (exception != null) return exception.locations
 
         // Too short to be broken anyway
@@ -166,34 +155,39 @@ class Hyphenator private constructor(val language: HyphenationLanguage) {
         private const val CACHE_SIZE = 4096
         private val EMPTY = IntArray(0)
 
+        private data class CacheKey(val code: String, val leftMin: Int, val rightMin: Int)
+
         /**
-         * One shared instance per language code.
+         * One shared instance per (code, minima).
          */
-        private val cached = ConcurrentHashMap<String, Hyphenator>()
+        private val cached = ConcurrentHashMap<CacheKey, Hyphenator>()
 
         /**
          * Retrieves the shared [Hyphenator] for [language], building it on first use.
          *
-         * Instances are cached by [HyphenationLanguage.code]. If a *different* language object with an already
-         * cached code is passed (e.g. a [TexHyphenationLanguage] reloaded from disk), the instance is rebuilt.
+         * Instances are cached by code and minima, so a language and its [HyphenationLanguage.withMinima] variants
+         * coexist. If the language returns a *different* [HyphenationData] than the cached instance was built from
+         * (e.g. a [TexHyphenationLanguage] reloaded from disk with the same code), the instance is rebuilt.
          *
-         * @throws IllegalStateException if the language patterns cannot be loaded.
+         * @throws IllegalStateException if the language data cannot be loaded.
          */
         @JvmStatic
         fun getInstance(language: HyphenationLanguage): Hyphenator {
-            cached[language.code]?.let { if (it.language === language) return it }
-            // Absent, or a different language object with the same code (e.g. a reloaded .tex file): rebuild
-            return cached.compute(language.code) { _, current ->
-                if (current != null && current.language === language) current else Hyphenator(language)
+            val data = language.data
+            val key = CacheKey(language.code, data.leftMin, data.rightMin)
+
+            cached[key]?.let { if (it.data === data) return it }
+            return cached.compute(key) { _, current ->
+                if (current != null && current.data === data) current else Hyphenator(language, data)
             }!!
         }
 
         /**
-         * Drops the cached instance for [language], e.g. after changing its patterns or minima.
+         * Drops every cached instance for the code of [language] (all minima).
          */
         @JvmStatic
         fun invalidate(language: HyphenationLanguage) {
-            cached.remove(language.code)
+            cached.keys.removeIf { it.code == language.code }
         }
 
         /**

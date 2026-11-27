@@ -26,21 +26,15 @@ import org.tinylog.Logger
 import java.util.*
 
 /**
- * Predefined supported language profiles containing core TeX hyphenation rule configurations.
+ * Built-in languages, backed by JSON resources in the `org/mth/hyphen` package.
  *
- * Each constant is lazily initialized from its JSON asset (see [initializePattern]) the first time
- * a [Hyphenator] is requested for it.
+ * The resource of each constant is named after it with underscores replaced by dashes (e.g. `EN-US.json` for
+ * [EN_US]) and is loaded lazily, in a thread-safe way, on the first access to [data]. Its format is the one
+ * produced by [HyphenationData.toJson].
  *
- * @property leftMin Minimum characters before a break. Defaults to `2`, may be overridden by the JSON asset.
- * @property rightMin Minimum characters after a break. Defaults to `2`, may be overridden by the JSON asset.
- * @property patterns Token length → concatenated TeX patterns. `null` until initialized.
  * @author Mattia Marelli
  */
-enum class HyphenationPattern(
-    @Volatile override var leftMin: Int = 2,
-    @Volatile override var rightMin: Int = 2,
-    @Volatile override var patterns: Map<Int, String>? = null,
-) : HyphenationLanguage {
+enum class HyphenationPattern : HyphenationLanguage {
     CA,
     CS,
     DA,
@@ -62,18 +56,20 @@ enum class HyphenationPattern(
     UK;
 
     /**
-     * The unique code representing this language profile, equal to the enum [name].
+     * The code of this language, equal to the enum [name].
      */
     override val code: String get() = name
 
     /**
-     * Static dictionary exceptions, lower-cased and sorted by word.
+     * Name of the JSON resource, relative to this package.
      */
-    @Volatile
-    override var exceptions: List<HyphenationException> = emptyList()
+    val resourceName: String get() = name.replace('_', '-') + ".json"
 
-    override val isInitialized: Boolean
-        get() = patterns?.isNotEmpty() == true
+    /**
+     * Loaded on first access. If loading fails, the [IllegalStateException] is thrown at every access
+     * (the load is retried each time).
+     */
+    override val data: HyphenationData by lazy { HyphenationData.fromResource(resourceName) }
 
     companion object {
         /**

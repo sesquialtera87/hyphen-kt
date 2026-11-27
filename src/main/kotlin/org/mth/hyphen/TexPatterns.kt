@@ -22,9 +22,6 @@
 
 package org.mth.hyphen
 
-import com.eclipsesource.json.JsonArray
-import com.eclipsesource.json.JsonObject
-import com.eclipsesource.json.WriterConfig
 import org.tinylog.Logger
 import java.io.IOException
 import java.io.InputStream
@@ -258,72 +255,19 @@ object TexPatternParser {
  *
  * ```kotlin
  * val de = TexHyphenationLanguage.fromFile("DE", Path.of("hyph-de-1996.tex"))
- * val latin = TexHyphenationLanguage.fromFile("LA-LIT", Path.of("hyph-la-x-liturgic.tex"), leftMin = 1, rightMin = 1)
+ * val latin = TexHyphenationLanguage.fromFile("LA_LIT", Path.of("hyph-la-x-liturgic.tex"), leftMin = 1, rightMin = 1)
  * Hyphenator.getInstance(de).hyphenate("Silbentrennung")
+ * latin.data.toJson(pretty = true)   // convert once into a resource for HyphenationPattern
  * ```
- *
- * The instance is ready to use (no lazy initialization). Its minima can still be changed, but changes only
- * affect [Hyphenator] instances created afterwards (see [Hyphenator.invalidate]).
  *
  * @author Mattia Marelli
  */
 class TexHyphenationLanguage private constructor(
     override val code: String,
-    leftMin: Int,
-    rightMin: Int,
-    patterns: Map<Int, String>,
-    exceptions: List<HyphenationException>,
+    override val data: HyphenationData,
 ) : HyphenationLanguage {
 
-    @Volatile
-    override var leftMin: Int = leftMin
-
-    @Volatile
-    override var rightMin: Int = rightMin
-
-    @Volatile
-    override var patterns: Map<Int, String>? = patterns
-
-    @Volatile
-    override var exceptions: List<HyphenationException> = exceptions
-
-    override val isInitialized: Boolean
-        get() = patterns?.isNotEmpty() == true
-
-    override fun toString(): String = "TexHyphenationLanguage($code, leftMin=$leftMin, rightMin=$rightMin)"
-
-    /**
-     * Serializes this language in the JSON format read by [initializePattern] (`"leftMin"`, `"rightMin"`,
-     * `"patterns"` with `_` as boundary, `"exceptions"`), so that a `.tex` file can be converted once into a
-     * resource for [HyphenationPattern].
-     *
-     * @param pretty Pretty-print the output.
-     */
-    @JvmOverloads
-    fun toJson(pretty: Boolean = false): String {
-        val json = JsonObject()
-        json.add("leftMin", leftMin) // NON-NLS
-        json.add("rightMin", rightMin) // NON-NLS
-
-        val patternArray = JsonArray()
-        val map = patterns ?: emptyMap()
-        for ((length, concatenated) in map.toSortedMap()) {
-            var i = 0
-            while (i + length <= concatenated.length) {
-                patternArray.add(concatenated.substring(i, i + length))
-                i += length
-            }
-        }
-        json.add("patterns", patternArray) // NON-NLS
-
-        if (exceptions.isNotEmpty()) {
-            val exceptionArray = JsonArray()
-            exceptions.forEach { exceptionArray.add(it.toRawString()) }
-            json.add("exceptions", exceptionArray) // NON-NLS
-        }
-
-        return if (pretty) json.toString(WriterConfig.PRETTY_PRINT) else json.toString()
-    }
+    override fun toString(): String = "TexHyphenationLanguage($code, $data)"
 
     companion object {
         private const val DEFAULT_MIN = 2
@@ -340,35 +284,13 @@ class TexHyphenationLanguage private constructor(
         fun from(code: String, file: TexPatternFile, leftMin: Int? = null, rightMin: Int? = null): TexHyphenationLanguage {
             require(file.patterns.isNotEmpty()) { "No \\patterns found for language $code" } // NON-NLS
 
-            val patternMap = HashMap<Int, StringBuilder>()
-            for (pattern in file.patterns) {
-                // TeX '.' boundary → '_' used by the trie; same normalization as the words to hyphenate
-                val chars = CharArray(pattern.length) { i ->
-                    val c = pattern[i]
-                    if (c == '.') '_' else normalizeChar(c)
-                }
-                patternMap.getOrPut(chars.size) { StringBuilder() }.append(chars)
-            }
-
-            val exceptions = file.exceptions
-                .mapNotNull { raw ->
-                    try {
-                        HyphenationException.parse(raw)
-                    } catch (e: IllegalArgumentException) {
-                        Logger.warn { "Skipping invalid exception in $code: ${e.message}" } // NON-NLS
-                        null
-                    }
-                }
-                .distinctBy { it.word }
-                .sortedBy { it.word }
-
-            return TexHyphenationLanguage(
-                code = code,
-                leftMin = leftMin ?: file.leftMin ?: DEFAULT_MIN,
-                rightMin = rightMin ?: file.rightMin ?: DEFAULT_MIN,
-                patterns = patternMap.mapValues { it.value.toString() },
-                exceptions = exceptions,
+            val data = HyphenationData.ofRaw(
+                leftMin ?: file.leftMin ?: DEFAULT_MIN,
+                rightMin ?: file.rightMin ?: DEFAULT_MIN,
+                file.patterns,
+                file.exceptions,
             )
+            return TexHyphenationLanguage(code, data)
         }
 
         /**

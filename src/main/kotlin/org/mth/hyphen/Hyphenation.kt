@@ -23,61 +23,224 @@
 package org.mth.hyphen
 
 import com.eclipsesource.json.Json
+import com.eclipsesource.json.JsonArray
+import com.eclipsesource.json.JsonObject
+import com.eclipsesource.json.WriterConfig
 import org.tinylog.Logger
 import java.io.InputStreamReader
 import java.nio.charset.StandardCharsets
 import java.util.*
 
 /**
- * Represents a generic hyphenation language profile, which can either be statically
- * compiled or dynamically generated at runtime.
+ * A hyphenation language: an identifier plus its immutable [HyphenationData].
+ *
+ * Implementations may load [data] lazily (as [HyphenationPattern] does), but must always return the same
+ * instance once loaded.
  *
  * @author Mattia Marelli
  */
 interface HyphenationLanguage {
     /**
-     * The unique language code identifier (e.g., `"DE"`, `"FR"`, `"IT-custom"`).
-     * It is also the key under which [Hyphenator] instances are cached.
+     * The language identifier (e.g. `"IT"`, `"EN_US"`, `"DE"`). It is also the key of the runtime user exceptions
+     * in [UserExceptionManager].
      */
     val code: String
 
     /**
-     * The minimum number of characters that must remain at the end of a line before a break.
+     * Minima, patterns and static exceptions of this language.
+     *
+     * @throws IllegalStateException if the data cannot be loaded.
      */
-    var leftMin: Int
+    val data: HyphenationData
 
     /**
-     * The minimum number of characters that must be carried over to the next line after a break.
+     * Returns a language with the same [code], patterns and exceptions but different minima, e.g. `withMinima(1, 1)`
+     * to split every syllable of sung lyrics. The patterns are shared, not copied, and user exceptions still apply
+     * because the code is the same.
      */
-    var rightMin: Int
+    fun withMinima(leftMin: Int, rightMin: Int): HyphenationLanguage {
+        val base = data
+        if (base.leftMin == leftMin && base.rightMin == rightMin) return this
+        return DerivedLanguage(code, base.withMinima(leftMin, rightMin))
+    }
+}
+
+/**
+ * A [HyphenationLanguage] backed by already available data, e.g. built at runtime.
+ */
+data class SimpleHyphenationLanguage(override val code: String, override val data: HyphenationData) : HyphenationLanguage
+
+private class DerivedLanguage(override val code: String, override val data: HyphenationData) : HyphenationLanguage {
+    override fun toString() = "$code[${data.leftMin},${data.rightMin}]"
+}
+
+/**
+ * Immutable hyphenation rules of a language.
+ *
+ * Patterns are stored grouped by length and concatenated (`3 → "a1bc2d..."`), which is far more compact than one
+ * `String` per pattern. Exceptions are normalized (lower-case, see [hyphenationKey]), de-duplicated (the last
+ * occurrence wins) and sorted, so that [getException] is a binary search.
+ *
+ * @property leftMin Minimum number of characters before a break (≥ 1).
+ * @property rightMin Minimum number of characters after a break (≥ 1).
+ * @property exceptions The static exceptions, sorted by word.
+ * @author Mattia Marelli
+ */
+class HyphenationData private constructor(
+    val leftMin: Int,
+    val rightMin: Int,
+    internal val patternsByLength: Map<Int, String>,
+    val exceptions: List<HyphenationException>,
+) {
+    init {
+        require(leftMin >= 1 && rightMin >= 1) { "Minima must be >= 1 (left=$leftMin, right=$rightMin)" } // NON-NLS
+        require(patternsByLength.isNotEmpty()) { "No hyphenation patterns" } // NON-NLS
+    }
 
     /**
-     * A structural mapping of token lengths to their concatenated flattened TeX rules.
-     * `null` if the profile has not yet been initialized.
+     * Number of patterns.
      */
-    var patterns: Map<Int, String>?
+    val patternCount: Int = patternsByLength.entries.sumOf { (length, s) -> s.length / length }
 
     /**
-     * Language-specific exceptions. Words must be lower-case (see [hyphenationKey]) and the list
-     * must be sorted by [HyphenationException.word] for [getException] to work.
+     * `true` if some pattern involves the apostrophe (e.g. Italian `2'2`, `2d'`): words with elision such as
+     * `dell'anima` must then be hyphenated as a whole.
      */
-    var exceptions: List<HyphenationException>
+    val patternsHandleApostrophe: Boolean = patternsByLength.values.any { '\'' in it }
 
     /**
-     * Indicates whether this profile's rules have been parsed and loaded into memory.
+     * The patterns, with `_` as word boundary (e.g. `"_ab3c"`), ordered by length.
      */
-    val isInitialized: Boolean
+    fun patterns(): Sequence<String> = patternsByLength.toSortedMap().asSequence().flatMap { (length, s) ->
+        (0 until s.length / length).asSequence().map { s.substring(it * length, (it + 1) * length) }
+    }
 
     /**
      * Looks up a static exception by binary search.
      *
      * @param key The lower-cased word (see [hyphenationKey]).
-     * @return The matching exception, or `null`.
      */
     fun getException(key: String): HyphenationException? {
-        val list = exceptions
-        val index = list.binarySearch { it.word.compareTo(key) }
-        return if (index >= 0) list[index] else null
+        val index = exceptions.binarySearch { it.word.compareTo(key) }
+        return if (index >= 0) exceptions[index] else null
+    }
+
+    /**
+     * Same patterns and exceptions (shared), different minima.
+     */
+    fun withMinima(leftMin: Int, rightMin: Int) = HyphenationData(leftMin, rightMin, patternsByLength, exceptions)
+
+    /**
+     * Serializes in the JSON format read by [HyphenationPattern] resources:
+     * `{"leftMin": 2, "rightMin": 2, "patterns": [...], "exceptions": [...]}`.
+     */
+    @JvmOverloads
+    fun toJson(pretty: Boolean = false): String {
+        val json = JsonObject()
+        json.add("leftMin", leftMin) // NON-NLS
+        json.add("rightMin", rightMin) // NON-NLS
+
+        val patternArray = JsonArray()
+        patterns().forEach { patternArray.add(it) }
+        json.add("patterns", patternArray) // NON-NLS
+
+        if (exceptions.isNotEmpty()) {
+            val exceptionArray = JsonArray()
+            exceptions.forEach { exceptionArray.add(it.toRawString()) }
+            json.add("exceptions", exceptionArray) // NON-NLS
+        }
+
+        return if (pretty) json.toString(WriterConfig.PRETTY_PRINT) else json.toString()
+    }
+
+    override fun toString() = "HyphenationData(leftMin=$leftMin, rightMin=$rightMin, patterns=$patternCount, exceptions=${exceptions.size})"
+
+    companion object {
+        /**
+         * Builds the data from patterns and exceptions.
+         *
+         * @param patterns Liang patterns with `_` as word boundary (TeX's `.` is also accepted and converted).
+         * They are normalized like the words to hyphenate (see [hyphenationKey]).
+         * @param exceptions Parsed exceptions; duplicates are resolved in favour of the last one.
+         * @throws IllegalArgumentException if there are no patterns or the minima are < 1.
+         */
+        @JvmStatic
+        @JvmOverloads
+        fun of(
+            leftMin: Int,
+            rightMin: Int,
+            patterns: Iterable<String>,
+            exceptions: Iterable<HyphenationException> = emptyList(),
+        ): HyphenationData {
+            val grouped = HashMap<Int, StringBuilder>()
+            for (pattern in patterns) {
+                if (pattern.isEmpty()) continue
+                val chars = CharArray(pattern.length) { i ->
+                    val c = pattern[i]
+                    if (c == '.') '_' else normalizeChar(c)
+                }
+                grouped.getOrPut(chars.size) { StringBuilder() }.append(chars)
+            }
+
+            val byWord = LinkedHashMap<String, HyphenationException>()
+            for (exc in exceptions) {
+                val key = hyphenationKey(exc.word)
+                byWord[key] = if (key == exc.word) exc else HyphenationException(key, exc.locations)
+            }
+
+            return HyphenationData(
+                leftMin,
+                rightMin,
+                Collections.unmodifiableMap(grouped.mapValues { it.value.toString() }),
+                Collections.unmodifiableList(byWord.values.sortedBy { it.word }),
+            )
+        }
+
+        /**
+         * Like [of], parsing hyphen-delimited exception strings (e.g. `"ta-ble"`); invalid ones are logged and skipped.
+         */
+        @JvmStatic
+        fun ofRaw(leftMin: Int, rightMin: Int, patterns: Iterable<String>, exceptions: Iterable<String>): HyphenationData =
+            of(leftMin, rightMin, patterns, exceptions.mapNotNull { raw ->
+                try {
+                    HyphenationException.parse(raw)
+                } catch (e: IllegalArgumentException) {
+                    Logger.warn { "Skipping invalid exception: ${e.message}" } // NON-NLS
+                    null
+                }
+            })
+
+        /**
+         * Parses the JSON format produced by [toJson]. `leftMin`/`rightMin` default to 2.
+         *
+         * @throws IllegalArgumentException if the JSON has no `"patterns"` array.
+         */
+        @JvmStatic
+        fun fromJson(json: String): HyphenationData = fromJson(Json.parse(json).asObject())
+
+        internal fun fromJson(json: JsonObject): HyphenationData {
+            val patterns = requireNotNull(json.get("patterns")) { "Missing 'patterns' array" } // NON-NLS
+                .asArray().map { it.asString() }
+            val exceptions = json.get("exceptions")?.asArray()?.map { it.asString() } ?: emptyList() // NON-NLS
+
+            return ofRaw(json.getInt("leftMin", 2), json.getInt("rightMin", 2), patterns, exceptions) // NON-NLS
+        }
+
+        /**
+         * Loads a JSON resource located relative to the `org/mth/hyphen` package.
+         *
+         * @throws IllegalStateException if the resource is missing or invalid.
+         */
+        internal fun fromResource(name: String): HyphenationData {
+            val stream = HyphenationData::class.java.getResourceAsStream(name)
+                ?: throw IllegalStateException("Hyphenation resource not found: $name") // NON-NLS
+
+            return try {
+                InputStreamReader(stream, StandardCharsets.UTF_8).use { fromJson(Json.parse(it).asObject()) }
+            } catch (e: Exception) {
+                throw IllegalStateException("Unable to load hyphenation resource $name", e) // NON-NLS
+            }
+        }
     }
 }
 
@@ -161,7 +324,7 @@ data class HyphenationException(val word: String, val locations: IntArray) {
  * and typographic apostrophes (`’` U+2019, `ʼ` U+02BC) mapped to the ASCII `'` used by TeX patterns.
  */
 internal fun normalizeChar(c: Char): Char = when (c) {
-    '\u2019', '\u02BC' -> '\''
+    '’', 'ʼ' -> '\''
     else -> Character.toLowerCase(c)
 }
 
@@ -201,63 +364,6 @@ internal fun splitAt(word: String, offsets: IntArray): List<String> {
  */
 @JvmRecord
 internal data class HyphenationExceptions(val exceptions: List<HyphenationException>, val lastModified: Long)
-
-/**
- * Reads and bootstraps the pattern and exception definitions from a matching JSON asset file.
- *
- * The asset is resolved relative to the `org/mth/hyphen` package and must be named after the enum
- * constant with underscores replaced by dashes (e.g. `EN-US.json` for [HyphenationPattern.EN_US]).
- * It must contain a `"patterns"` string array and may define `"leftMin"`, `"rightMin"` and an
- * `"exceptions"` string array.
- *
- * Any failure (missing asset, malformed JSON) is logged and leaves the language uninitialized.
- *
- * @param pattern The targeted [HyphenationLanguage] container instance to initialize.
- */
-@Suppress("HardCodedStringLiteral")
-internal fun initializePattern(pattern: HyphenationLanguage) {
-    if (pattern !is HyphenationPattern) return
-
-    val patternJSON = "%s.json".format(pattern.name.replace('_', '-'))
-    val stream = HyphenationPattern::class.java.getResourceAsStream(patternJSON)
-
-    if (stream == null) {
-        Logger.error { "Hyphenation resource not found: $patternJSON" }
-        return
-    }
-
-    try {
-        val json = InputStreamReader(stream, StandardCharsets.UTF_8).use { Json.parse(it).asObject() }
-
-        val patternMap = mutableMapOf<Int, StringBuilder>()
-        val patternArray = checkNotNull(json.get("patterns")) { "Missing 'patterns' array in $patternJSON" }.asArray()
-        for (value in patternArray) {
-            val token = value.asString()
-            patternMap.getOrPut(token.length) { StringBuilder() }.append(token)
-        }
-
-        val exceptions = json.get("exceptions")?.asArray()
-            ?.mapNotNull { value ->
-                try {
-                    HyphenationException.parse(value.asString())
-                } catch (e: IllegalArgumentException) {
-                    Logger.warn { "Skipping invalid exception in $patternJSON: ${e.message}" }
-                    null
-                }
-            }
-            ?.distinctBy { it.word }
-            ?.sortedBy { it.word }
-            ?: emptyList()
-
-        pattern.leftMin = json.getInt("leftMin", pattern.leftMin)
-        pattern.rightMin = json.getInt("rightMin", pattern.rightMin)
-        pattern.exceptions = exceptions
-        // Assigned last: isInitialized depends on it
-        pattern.patterns = patternMap.mapValues { it.value.toString() }
-    } catch (e: Exception) {
-        Logger.error(e, "Unable to load hyphenation resource $patternJSON")
-    }
-}
 
 /**
  * Groups properties into hierarchical sub-maps based on their first period-delimited segment
