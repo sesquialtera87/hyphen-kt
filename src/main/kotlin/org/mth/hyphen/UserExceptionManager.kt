@@ -27,35 +27,36 @@ import java.io.File
 import java.io.IOException
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.util.*
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.CopyOnWriteArrayList
 
 /**
- * Manages user-defined dynamic hyphenation exceptions at runtime.
- * * This manager provides thread-safe in-memory caching and persistent storage
- * using standard Java [Properties] backed by UTF-8 encoded files. It isolates
- * user-customized rules from static pre-compiled dictionaries.
+ * Manages user-defined hyphenation exceptions at runtime.
  *
- * All exceptions within a language group are automatically maintained in
- * alphabetical order to facilitate efficient binary search lookups.
- * * @author Mattia Marelli
+ * Exceptions are kept per language in immutable maps (lower-cased word → exception) that are replaced
+ * atomically on every change, so lookups from [Hyphenator] are lock-free $O(1)$ and never copy.
+ * Persistence uses a UTF-8 [Properties] file written atomically.
+ *
+ * Words are case-insensitive: `"Allegro"` and `"allegro"` are the same exception.
+ *
+ * @author Mattia Marelli
  */
 object UserExceptionManager {
 
     /**
-     * Internal thread-safe cache mapping language codes to their respective exception lists.
+     * Language code → (lower-cased word → exception). The inner maps are never mutated after publication.
      */
-    private val runtimeCache = ConcurrentHashMap<String, CopyOnWriteArrayList<HyphenationException>>()
+    private val runtimeCache = ConcurrentHashMap<String, Map<String, HyphenationException>>()
 
+    @Volatile
     private var config: ExceptionManagerConfig? = null
+
+    @Volatile
     private var targetFile: File? = null
 
     /**
-     * Configures the manager with the provided settings and immediately
-     * attempts to load existing exceptions from disk.
-     *
-     * @param configuration The configuration properties to apply.
+     * Configures the manager and loads existing exceptions from disk, replacing those in memory.
      */
     @Synchronized
     fun configure(configuration: ExceptionManagerConfig) {
@@ -65,176 +66,164 @@ object UserExceptionManager {
     }
 
     /**
-     * Clears all in-memory hyphenation exceptions across all languages.
+     * Clears all in-memory exceptions for every language (and saves, if auto-save is enabled).
      */
     fun clearInMemory() {
         runtimeCache.clear()
+        autoSave()
     }
 
     /**
-     * Clears all in-memory hyphenation exceptions registered for a specific language.
-     *
-     * @param language The targeted hyphenation language whose runtime exceptions should be removed.
+     * Clears all exceptions registered for [language] (and saves, if auto-save is enabled).
      */
     fun clearFor(language: HyphenationLanguage) {
-        runtimeCache.remove(language.code)
+        if (runtimeCache.remove(language.code) != null) autoSave()
     }
 
     /**
-     * Retrieves the unmodifiable list of exceptions registered for a given language.
-     *
-     * @param language The targeted hyphenation language.
-     * @return A list of [HyphenationException] objects, or an empty list if none exist.
+     * Returns the exceptions registered for [language], sorted by word.
      */
     fun getExceptionsFor(language: HyphenationLanguage): List<HyphenationException> {
-        return runtimeCache[language.code]?.toList() ?: emptyList()
+        return runtimeCache[language.code]?.values?.sortedBy { it.word } ?: emptyList()
     }
 
     /**
-     * Adds a list of pre-structured exceptions to the specified language,
-     * ensuring thread-safety and alphabetical sorting.
-     *
-     * @param language The targeted hyphenation language.
-     * @param exceptions The list of exceptions to add.
+     * Looks up an exception. [key] must be lower-cased with [hyphenationKey].
+     */
+    internal fun find(language: HyphenationLanguage, key: String): HyphenationException? {
+        return runtimeCache[language.code]?.get(key)
+    }
+
+    /**
+     * Adds or replaces the given exceptions for [language].
      */
     fun addExceptions(language: HyphenationLanguage, exceptions: List<HyphenationException>) {
         if (exceptions.isEmpty()) return
 
-        runtimeCache.compute(language.code) { _, currentList ->
-            val uniqueExceptions = LinkedHashMap<String, HyphenationException>()
-
-            currentList?.forEach { uniqueExceptions[it.word] = it }
-            exceptions.forEach { uniqueExceptions[it.word] = it }
-
-            val sortedList = uniqueExceptions.values.sortedBy { it.word }
-            CopyOnWriteArrayList(sortedList)
+        runtimeCache.compute(language.code) { _, current ->
+            val map = if (current == null) HashMap() else HashMap(current)
+            for (exc in exceptions) {
+                // Normalize in case the caller built the exception by hand
+                val normalized = if (exc.word == hyphenationKey(exc.word)) exc
+                else HyphenationException(hyphenationKey(exc.word), exc.locations)
+                map[normalized.word] = normalized
+            }
+            Collections.unmodifiableMap(map)
         }
 
-        if (config?.autoSave == true) {
-            saveSettings()
-        }
+        autoSave()
     }
 
     /**
-     * Parses and adds a collection of raw hyphen-delimited strings (e.g., `["al-le-gro", "to-to"]`).
-     * Non-delimited strings are automatically filtered out.
-     *
-     * @param language The targeted hyphenation language.
-     * @param exceptions A collection of raw strings containing hyphens.
+     * Parses and adds or replaces raw hyphen-delimited words (e.g. `["al-le-gro", "to-to"]`).
+     * A word without hyphens forbids any break in that word. Invalid entries are logged and skipped.
      */
     fun addExceptions(language: HyphenationLanguage, exceptions: Collection<String>) {
-        val cleanExceptions = exceptions
-            .filter { it.contains('-') }
-            .map { createException(it) }
-
-        addExceptions(language, cleanExceptions)
+        addExceptions(language, exceptions.mapNotNull(::parseOrNull))
     }
 
     /**
-     * Adds a single exception from a raw hyphen-delimited string if it does not already exist.
+     * Adds or replaces a single exception from a raw hyphen-delimited word (e.g. `"uni-ver-si-ty"`).
      *
-     * @param language The targeted hyphenation language.
-     * @param rawWordWithHyphens The raw string containing hyphens (e.g., `"uni-ver-sity"`).
-     * @return `true` if the exception was successfully added; `false` if it was a duplicate or invalid.
+     * @return `true` if the stored exceptions changed; `false` if an identical exception already existed
+     * or the input is invalid.
      */
     fun addException(language: HyphenationLanguage, rawWordWithHyphens: String): Boolean {
-        if (!rawWordWithHyphens.contains('-')) return false
+        val exception = parseOrNull(rawWordWithHyphens) ?: return false
+        var changed = false
 
-        val exception = createException(rawWordWithHyphens)
-        var added = false
-
-        runtimeCache.compute(language.code) { _, currentList ->
-            val list = currentList ?: CopyOnWriteArrayList()
-            if (list.any { it.word == exception.word }) {
-                list
+        runtimeCache.compute(language.code) { _, current ->
+            if (current?.get(exception.word) == exception) {
+                current
             } else {
-                val newList = list.toMutableList()
-                newList.add(exception)
-                newList.sortBy { it.word }
-                added = true
-                CopyOnWriteArrayList(newList)
+                changed = true
+                val map = if (current == null) HashMap() else HashMap(current)
+                map[exception.word] = exception
+                Collections.unmodifiableMap(map)
             }
         }
 
-        if (added && config?.autoSave == true) {
-            saveSettings()
-        }
-        return added
+        if (changed) autoSave()
+        return changed
     }
 
     /**
-     * Removes an exception based on its clean (unhyphenated) string representation.
+     * Removes the exception for [cleanWord] (case-insensitive).
      *
-     * @param language The targeted hyphenation language.
-     * @param cleanWord The clean word to be removed (case-insensitive).
-     * @return `true` if the exception was found and removed; `false` otherwise.
+     * @return `true` if an exception was found and removed.
      */
     fun removeException(language: HyphenationLanguage, cleanWord: String): Boolean {
+        val key = hyphenationKey(cleanWord.replace("-", ""))
         var removed = false
 
-        runtimeCache.computeIfPresent(language.code) { _, currentList ->
-            val newList = currentList.toMutableList()
-            val hasRemoved = newList.removeIf { it.word.equals(cleanWord, ignoreCase = true) }
-            if (hasRemoved) {
-                removed = true
-                CopyOnWriteArrayList(newList)
+        runtimeCache.computeIfPresent(language.code) { _, current ->
+            if (key !in current) {
+                current
             } else {
-                currentList
+                removed = true
+                val map = HashMap(current)
+                map.remove(key)
+                if (map.isEmpty()) null else Collections.unmodifiableMap(map)
             }
         }
 
-        if (removed && config?.autoSave == true) {
-            saveSettings()
-        }
+        if (removed) autoSave()
         return removed
     }
 
     /**
-     * Explicitly triggers a synchronized save of all current memory exceptions to the disk.
+     * Explicitly saves all in-memory exceptions to disk.
      */
     fun save() {
         saveSettings()
     }
 
+    private fun autoSave() {
+        if (config?.autoSave == true) saveSettings()
+    }
+
+    private fun parseOrNull(raw: String): HyphenationException? {
+        return try {
+            HyphenationException.parse(raw)
+        } catch (e: IllegalArgumentException) {
+            Logger.warn { "Invalid user exception ignored: ${e.message}" } // NON-NLS
+            null
+        }
+    }
+
     /**
-     * Loads user exceptions from the storage file into the runtime cache.
-     * Uses transient maps during parsing to eliminate thread contention and O(N^2) complexity overheads.
+     * Loads exceptions from the storage file. The in-memory state is replaced only if the file is read successfully.
      */
+    @Synchronized
     private fun loadSettings() {
         val file = targetFile ?: return
         if (!file.exists()) return
 
         try {
-            runtimeCache.clear()
             val props = Properties()
+            Files.newBufferedReader(file.toPath(), StandardCharsets.UTF_8).use { props.load(it) }
 
-            Files.newBufferedReader(file.toPath(), StandardCharsets.UTF_8).use { reader ->
-                props.load(reader)
+            val loaded = HashMap<String, HashMap<String, HyphenationException>>()
 
-                val tempMap = mutableMapOf<String, MutableList<HyphenationException>>()
+            for (key in props.stringPropertyNames()) {
+                // Key format "<code>.<index>": split on the LAST dot so codes may contain dots
+                val dotIdx = key.lastIndexOf('.')
+                if (dotIdx <= 0) continue
 
-                props.forEach { (key, value) ->
-                    val keyStr = key.toString()
-                    val dotIdx = keyStr.indexOf('.')
-                    if (dotIdx > 0) {
-                        val lang = keyStr.substring(0, dotIdx)
-                        tempMap.computeIfAbsent(lang) { mutableListOf() }
-                            .add(createException(value.toString()))
-                    }
-                }
-
-                tempMap.forEach { (lang, list) ->
-                    list.sortBy { it.word }
-                    runtimeCache[lang] = CopyOnWriteArrayList(list)
-                }
+                val exc = parseOrNull(props.getProperty(key)) ?: continue
+                loaded.getOrPut(key.substring(0, dotIdx)) { HashMap() }[exc.word] = exc
             }
+
+            runtimeCache.clear()
+            loaded.forEach { (lang, map) -> runtimeCache[lang] = Collections.unmodifiableMap(map) }
         } catch (e: IOException) {
-            Logger.error(e, "Failed to load user exceptions from standalone unit: ${file.absolutePath}") // NON-NLS
+            Logger.error(e, "Failed to load user exceptions from ${file.absolutePath}") // NON-NLS
         }
     }
 
     /**
-     * Serializes all runtime exceptions into a structured properties layout and flushes it to disk.
+     * Writes all exceptions to disk through a temporary file and an atomic move, so a crash never leaves
+     * a truncated file behind.
      */
     @Synchronized
     private fun saveSettings() {
@@ -242,80 +231,39 @@ object UserExceptionManager {
         val directory = config?.storageDirectory ?: return
 
         try {
-            if (!directory.exists()) {
-                directory.mkdirs()
-            }
+            Files.createDirectories(directory.toPath())
 
             val props = Properties()
-
             for ((lang, exceptions) in runtimeCache) {
-                exceptions.forEachIndexed { index, exception ->
-                    props.setProperty("$lang.$index", rebuildRawWord(exception))
+                exceptions.values.sortedBy { it.word }.forEachIndexed { index, exception ->
+                    props.setProperty("$lang.$index", exception.toRawString())
                 }
             }
 
-            Files.newBufferedWriter(file.toPath(), StandardCharsets.UTF_8).use { writer ->
-                props.store(writer, "Hyphenation Library Standalone User Exceptions") // NON-NLS
+            val tmp = Files.createTempFile(directory.toPath(), file.name, ".tmp")
+            try {
+                Files.newBufferedWriter(tmp, StandardCharsets.UTF_8).use { writer ->
+                    props.store(writer, "Hyphenation Library Standalone User Exceptions") // NON-NLS
+                }
+                try {
+                    Files.move(tmp, file.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+                } catch (_: java.nio.file.AtomicMoveNotSupportedException) {
+                    Files.move(tmp, file.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                }
+            } finally {
+                Files.deleteIfExists(tmp)
             }
         } catch (e: IOException) {
-            Logger.error(e, "Failed to save user exceptions to standalone unit: ${file.absolutePath}") // NON-NLS
+            Logger.error(e, "Failed to save user exceptions to ${file.absolutePath}") // NON-NLS
         }
-    }
-
-    /**
-     * Reconstructs the raw hyphenated string from a [HyphenationException] model using reverse-order insertion.
-     *
-     * @param exc The hyphenation exception instance.
-     * @return The original hyphen-delimited string (e.g., `"al-le-gro"`).
-     */
-    private fun rebuildRawWord(exc: HyphenationException): String {
-        val sb = StringBuilder(exc.word)
-
-        for (i in exc.locations.indices.reversed()) {
-            val offset = exc.locations[i].toInt()
-
-            if (offset <= sb.length) {
-                sb.insert(offset, '-')
-            }
-        }
-        return sb.toString()
-    }
-
-    /**
-     * Converts a raw hyphenated string into a [HyphenationException] data structure containing TeX-compliant binary offsets.
-     *
-     * @param word The raw string containing hyphens.
-     * @return A newly mapped [HyphenationException] instance.
-     * @throws IllegalArgumentException If the input string is blank.
-     */
-    internal fun createException(word: String): HyphenationException {
-        if (word.isBlank()) {
-            throw IllegalArgumentException("Word cannot be empty")
-        }
-
-        val tempBuffer = ByteArray(16)
-        var locIdx = 0
-        var charIdx = 0
-
-        while (charIdx < word.length) {
-            if (word[charIdx] == '-') {
-                tempBuffer[locIdx++] = (charIdx - locIdx + 1).toByte()
-            }
-            charIdx++
-        }
-
-        return HyphenationException(
-            word.replace("-", ""),
-            tempBuffer.copyOf(locIdx)
-        )
     }
 
     /**
      * Configuration options for the user exceptions storage provider.
      *
-     * @property storageDirectory The directory where the properties configuration file will be stored.
+     * @property storageDirectory The directory where the properties file will be stored.
      * @property fileName The name of the properties file. Defaults to `"user-exceptions.properties"`.
-     * @property autoSave If `true`, modifications immediately trigger an automatic write-to-disk operation.
+     * @property autoSave If `true`, every modification is immediately written to disk.
      */
     data class ExceptionManagerConfig(
         val storageDirectory: File,

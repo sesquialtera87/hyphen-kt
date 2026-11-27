@@ -24,14 +24,16 @@ package org.mth.hyphen
 /**
  * Represents a single node within the prefix lookup Trie tree structure.
  *
- * Each node maps character transitions via Unicode codepoints to subsequent child nodes
- * and stores primitive hyphenation point sequences evaluated during pattern matching.
- *
- * @property codePoint An optimized primitive map of child character transitions linked to subsequent [TrieNode] entries.
- * @property points A primitive integer array tracking hyphenation penalty and breaking point values.
+ * @property codePoint Child transitions keyed by UTF-16 char code.
+ * @property points TeX inter-letter values (0–9) of the pattern ending at this node; `points[k]` is the
+ * value *before* the k-th letter of the pattern. Empty if no pattern ends here.
  * @author Mattia Marelli
  */
 class TrieNode {
     val codePoint: IntTrieNodeArrayMap = IntTrieNodeArrayMap()
-    var points: IntArray = IntArray(0)
+    var points: ByteArray = NO_POINTS
+
+    internal companion object {
+        val NO_POINTS = ByteArray(0)
+    }
 }

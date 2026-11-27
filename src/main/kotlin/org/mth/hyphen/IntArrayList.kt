@@ -22,71 +22,45 @@
 
 package org.mth.hyphen
 
-import org.mth.hyphen.IntArrayList.Companion.DEFAULT_INITIAL_CAPACITY
-
-
 /**
- * A highly optimized, resizable array implementation specialized for primitive `Int` elements.
+ * A minimal resizable list of primitive `Int`s, avoiding the boxing of `ArrayList<Int>`.
  *
- * This internal collection bypasses the standard object allocation and autoboxing overhead
- * typically introduced by Java's `ArrayList<Integer>`. It is designed specifically for low-level,
- * performance-critical tasks within the hyphenation engine, such as accumulating state points
- * during Trie generation.
+ * **Note:** not thread-safe; meant for short-lived, thread-local accumulation.
  *
- * **Note:** This class is completely non-thread-safe and should be constrained to single-thread
- * local construction phases.
- *
- * @param capacity The initial capacity allocation of the backing primitive array. Defaults to [DEFAULT_INITIAL_CAPACITY].
+ * @param capacity The initial capacity of the backing array.
  * @author Mattia Marelli
  */
 internal class IntArrayList(capacity: Int = DEFAULT_INITIAL_CAPACITY) {
 
+    private var values = IntArray(capacity)
+
     /**
-     * The internal backing array containing the raw primitive integer data elements.
+     * The number of elements currently stored.
      */
-    private var values: IntArray
+    var size = 0
+        private set
 
     /**
-     * The structural number of valid elements currently stored within the list.
-     */
-    private var size = 0
-
-    init {
-        values = IntArray(capacity)
-    }
-
-    /**
-     * Appends the specified integer to the end of this list structure.
-     * * If the current backing array capacity is saturated, the list automatically triggers
-     * a growth strategy, doubling its internal storage size to accommodate subsequent elements
-     * in amortized $O(1)$ time complexity.
-     *
-     * @param i The primitive integer value to append.
+     * Appends [i] to the end of the list (amortized $O(1)$).
      */
     fun add(i: Int) {
         if (size == values.size) {
-            val newValues = IntArray(if (size == 0) DEFAULT_INITIAL_CAPACITY else size * 2)
-            System.arraycopy(values, 0, newValues, 0, size)
-            values = newValues
+            values = values.copyOf(maxOf(DEFAULT_INITIAL_CAPACITY, size * 2))
         }
-        values[size] = i
-        size++
+        values[size++] = i
     }
 
     /**
-     * Converts the current dynamic list into a precisely trimmed, fixed-size primitive [IntArray].
-     *
-     * This operation copies only the active range of elements (`0 until size`), making the returned
-     * array completely independent of subsequent mutations on this helper class.
-     *
-     * @return A newly allocated primitive integer array containing all valid elements in sequence.
+     * The last element, or [default] if the list is empty.
+     */
+    fun lastOr(default: Int): Int = if (size == 0) default else values[size - 1]
+
+    /**
+     * Returns a trimmed copy of the elements.
      */
     fun toArray(): IntArray = values.copyOf(size)
 
     companion object {
-        /**
-         * The default baseline allocation size used when no custom capacity is explicitly provided.
-         */
-        const val DEFAULT_INITIAL_CAPACITY = 16
+        const val DEFAULT_INITIAL_CAPACITY = 8
     }
 }

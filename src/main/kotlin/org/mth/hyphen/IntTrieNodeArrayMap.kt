@@ -22,34 +22,25 @@
 
 package org.mth.hyphen
 
-import org.mth.hyphen.IntTrieNodeArrayMap.Companion.DEFAULT_INITIAL_CAPACITY
-import java.io.Serializable
 import java.util.*
 
 /**
- * An optimized primitive map associating integer Unicode codepoints with [TrieNode] references.
+ * An optimized primitive map associating integer keys (UTF-16 char codes) with [TrieNode] references.
  *
- * This implementation completely eliminates primitive autoboxing overhead by maintaining
- * parallel arrays for keys and values. It leverages binary search to guarantee $O(\log N)$
- * lookup performance while keeping a highly compact memory layout suitable for large dictionary tries.
+ * Keys and values are kept in parallel sorted arrays, so lookups are a binary search in $O(\log N)$
+ * without any boxing. Most trie nodes are leaves, so the backing arrays are allocated lazily
+ * (initial capacity `0`) and grow geometrically starting from 2 slots.
  *
- * **Note:** While lookups are exceptionally fast, mutations ([put]) require element shifting
- * and execute in $O(N)$ time.
+ * **Note:** mutations ([put], [getOrPut]) shift elements and run in $O(N)$; they are only used
+ * while building the trie.
  *
- * @param capacity The initial backing array capacity. Defaults to [DEFAULT_INITIAL_CAPACITY].
+ * @param capacity The initial backing array capacity. Defaults to `0` (no allocation until the first insertion).
  * @author Mattia Marelli
  */
-class IntTrieNodeArrayMap @JvmOverloads constructor(capacity: Int = DEFAULT_INITIAL_CAPACITY) : Serializable {
+class IntTrieNodeArrayMap @JvmOverloads constructor(capacity: Int = 0) {
 
-    /**
-     * Sorted array containing primitive integer keys (Unicode codepoints).
-     */
-    private var keys = IntArray(capacity)
-
-    /**
-     * Array backing references to target [TrieNode] child instances aligned with the keys array indexes.
-     */
-    private var values = arrayOfNulls<TrieNode>(capacity)
+    private var keys = if (capacity == 0) EMPTY_KEYS else IntArray(capacity)
+    private var values: Array<TrieNode?> = if (capacity == 0) EMPTY_VALUES else arrayOfNulls(capacity)
 
     /**
      * The number of active mappings currently contained within this map structure.
@@ -58,49 +49,54 @@ class IntTrieNodeArrayMap @JvmOverloads constructor(capacity: Int = DEFAULT_INIT
         private set
 
     /**
-     * Looks up a [TrieNode] associated with the given primitive integer codepoint key.
+     * Looks up the [TrieNode] associated with [key].
      *
-     * @param key The primitive integer codepoint representing a character transition.
-     * @return The matching [TrieNode] child reference, or `null` if the key is not present.
+     * @return The matching child, or `null` if the key is not present.
      */
     fun get(key: Int): TrieNode? {
+        if (size == 0) return null
         val idx = Arrays.binarySearch(keys, 0, size, key)
         return if (idx >= 0) values[idx] else null
     }
 
     /**
-     * Associates the specified [TrieNode] with the given codepoint key.
+     * Associates [node] with [key], overwriting any previous mapping.
      *
-     * Maintains strict sequential sorting order across internal primitive structures to preserve
-     * binary search capabilities for subsequent operations. If the mapping already exists,
-     * the value is overwritten inline.
-     *
-     * @param key The primitive integer key to map.
-     * @param node The [TrieNode] instance to attach to this character route.
-     * @return The previous [TrieNode] value mapped to this key, or `null` if the key is newly bound.
+     * @return The previous value mapped to [key], or `null` if the key is newly bound.
      */
     fun put(key: Int, node: TrieNode?): TrieNode? {
         val idx = Arrays.binarySearch(keys, 0, size, key)
 
-        // Case 1: Key already exists, perform inplace overwrite
         if (idx >= 0) {
             val oldValue = values[idx]
             values[idx] = node
             return oldValue
         }
 
-        // Case 2: Inverted insertion index pointing to the right structural sorting slot
-        val insertionPoint = -(idx + 1)
+        insertAt(-(idx + 1), key, node)
+        return null
+    }
 
-        // Expand structures simultaneously if size capacity limits are encountered
+    /**
+     * Returns the child mapped to [key], creating and inserting a new [TrieNode] if absent.
+     * Performs a single binary search.
+     */
+    fun getOrPut(key: Int): TrieNode {
+        val idx = Arrays.binarySearch(keys, 0, size, key)
+        if (idx >= 0) return values[idx]!!
+
+        val node = TrieNode()
+        insertAt(-(idx + 1), key, node)
+        return node
+    }
+
+    private fun insertAt(insertionPoint: Int, key: Int, node: TrieNode?) {
         if (size == keys.size) {
-            val newCapacity = if (size == 0) DEFAULT_INITIAL_CAPACITY else size * 2
-
+            val newCapacity = maxOf(2, size * 2)
             keys = keys.copyOf(newCapacity)
             values = values.copyOf(newCapacity)
         }
 
-        // Shift existing tail data elements to make room for sorted insertion
         if (insertionPoint < size) {
             System.arraycopy(keys, insertionPoint, keys, insertionPoint + 1, size - insertionPoint)
             System.arraycopy(values, insertionPoint, values, insertionPoint + 1, size - insertionPoint)
@@ -109,14 +105,31 @@ class IntTrieNodeArrayMap @JvmOverloads constructor(capacity: Int = DEFAULT_INIT
         keys[insertionPoint] = key
         values[insertionPoint] = node
         size++
-
-        return null
     }
 
-    companion object {
-        /**
-         * The default initial memory allocation threshold for backing array instances.
-         */
-        const val DEFAULT_INITIAL_CAPACITY: Int = 16
+    /**
+     * Shrinks the backing arrays to the exact number of mappings. Useful once the trie is complete.
+     */
+    fun trimToSize() {
+        if (size == keys.size) return
+        if (size == 0) {
+            keys = EMPTY_KEYS
+            values = EMPTY_VALUES
+        } else {
+            keys = keys.copyOf(size)
+            values = values.copyOf(size)
+        }
+    }
+
+    /**
+     * Applies [action] to every child node.
+     */
+    internal inline fun forEachValue(action: (TrieNode) -> Unit) {
+        for (i in 0 until size) values[i]?.let(action)
+    }
+
+    private companion object {
+        val EMPTY_KEYS = IntArray(0)
+        val EMPTY_VALUES = arrayOfNulls<TrieNode>(0)
     }
 }

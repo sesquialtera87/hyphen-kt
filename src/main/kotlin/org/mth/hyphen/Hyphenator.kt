@@ -23,203 +23,208 @@
 package org.mth.hyphen
 
 import org.jetbrains.annotations.NonNls
-import java.io.Serializable
-import java.util.*
 import java.util.concurrent.ConcurrentHashMap
-import kotlin.math.max
 
 /**
  * Main coordinator for algorithmic text hyphenation backed by an optimized Trie tree framework.
  *
- * This component acts as a high-performance, standalone adaptation of the traditional TeX/LilyPond
- * typographic hyphenation architecture. It combines static pattern-matching transitions with
- * priority-based runtime exception lookups to evaluate legal line-breaking positions.
+ * This component is a standalone adaptation of the TeX/LilyPond (Liang) hyphenation algorithm.
+ * Runtime user exceptions ([UserExceptionManager]) take priority over the language's static exceptions,
+ * which take priority over the patterns.
+ *
+ * Instances are immutable after construction and thread-safe.
  *
  * @author Mattia Marelli
  */
-class Hyphenator private constructor(val language: HyphenationLanguage) : Serializable {
+class Hyphenator private constructor(val language: HyphenationLanguage) {
 
     private val trie: TrieNode
-    private val leftMin: Int = language.leftMin
-    private val rightMin: Int = language.rightMin
+    private val leftMin: Int
+    private val rightMin: Int
+
+    /**
+     * Cache of pattern results (break offsets) keyed by lower-cased word. When it exceeds [CACHE_SIZE] it is
+     * simply cleared: cheaper than an LRU, lock-free, and effective on real text where few words dominate.
+     * Exceptions are not cached: they can change at runtime and their lookup is already a hash map access.
+     */
+    private val cache = ConcurrentHashMap<String, IntArray>()
 
     init {
-        // Inizializza il pattern se non è ancora stato fatto (valido per gli enum standard)
+        // Load the asset BEFORE reading leftMin/rightMin, which the asset may override
         if (!language.isInitialized) {
             initializePattern(language)
         }
 
-        val patternsMap = language.patterns
-            ?: throw IllegalStateException("I pattern di sillabazione per la lingua ${language.code} non possono essere nulli")
+        val patternsMap = checkNotNull(language.patterns) {
+            "Hyphenation patterns for language ${language.code} are not available" // NON-NLS
+        }
 
-        this.trie = createTrie(patternsMap)
+        leftMin = language.leftMin
+        rightMin = language.rightMin
+        trie = createTrie(patternsMap)
     }
 
     /**
-     * Segments a given input word into a list of syllable strings suitable for layout line-breaking.
+     * Segments [word] into syllables.
      *
-     * This evaluation first prioritizes dynamic runtime user overrides and static dictionary exceptions.
-     * If no exception matches, it executes the traditional TeX competitive digit pattern scoring scheme
-     * by wrapping the token in boundary markers (`'_'`) and traversing the internal [TrieNode] graph.
-     *
-     * @param word The targeted word token to segment.
-     * @return An ordered list of segmented string tokens representing the individual syllable components.
+     * @param word A single word, without surrounding punctuation or spaces.
+     * @return The syllables, preserving the original capitalization; an empty list for an empty word.
      */
     fun hyphenate(@NonNls word: String): List<String> {
         if (word.isEmpty()) return emptyList()
-
-        // 1. Controllo prioritario delle eccezioni (Utente + Statiche)
-        val tokens = hyphenateException(word)
-        if (tokens != null) {
-            return tokens
-        }
-
-        // 2. Algoritmo standard TeX con i marcatori di confine '_'
-        val processedWord = "_${word}_"
-        val lowercase = processedWord.lowercase(Locale.getDefault())
-
-        val wordLength = lowercase.length
-        val points = IntArray(wordLength)
-        val characterPoints = IntArray(wordLength) { i -> lowercase.codePointAt(i) }
-
-        var node: TrieNode?
-        var nodePoints: IntArray?
-
-        for (i in 0 until wordLength) {
-            node = this.trie
-
-            for (j in i until wordLength) {
-                node = node?.codePoint?.get(characterPoints[j])
-
-                if (node != null) {
-                    nodePoints = node.points
-
-                    if (nodePoints != null) {
-                        var k = 0
-                        val nodePointsLength = nodePoints.size
-                        while (k < nodePointsLength) {
-                            points[i + k] = max(points[i + k], nodePoints[k])
-                            k++
-                        }
-                    }
-                } else {
-                    break
-                }
-            }
-        }
-
-        val result = mutableListOf<String>()
-        var start = 1
-
-        for (i in 1 until wordLength - 1) {
-            if (i > this.leftMin && i < (wordLength - this.rightMin) && points[i] % 2 > 0) {
-                result.add(processedWord.substring(start, i))
-                start = i
-            }
-        }
-
-        if (start < processedWord.length - 1) {
-            result.add(processedWord.substring(start, processedWord.length - 1))
-        }
-
-        return result
+        return splitAt(word, points(word))
     }
 
     /**
-     * Inspects both dynamic user-defined repositories and static dictionaries for hardcoded exception overrides.
+     * Computes the offsets in [word] where a break is allowed, without allocating the syllable strings.
      *
-     * @param word The clean, unhyphenated word to query.
-     * @return A list of hardcoded syllable slices if an exception rule is found; `null` otherwise.
+     * For example, for `"allegro"` in Italian the result is `[2, 4]` (`al-le-gro`).
+     *
+     * @return Strictly increasing offsets in `1 until word.length`; an empty array if no break is allowed.
      */
-    private fun hyphenateException(word: String): List<String>? {
-        // RILEVANTE: Cerca prima nelle eccezioni a runtime salvate dall'utente tramite l'UserExceptionManager
-        var exception = UserExceptionManager.getExceptionsFor(language).firstOrNull { it.word == word }
+    fun hyphenationPoints(@NonNls word: String): IntArray {
+        if (word.isEmpty()) return EMPTY
+        // The internal arrays are shared (cache, exceptions): never expose them
+        return points(word).copyOf()
+    }
 
-        // Se non c'è un'eccezione utente, controlla se la lingua ha un'eccezione nativa nel dizionario di build
-        if (exception == null && language is HyphenationPattern) {
-            exception = language.getException(word)
+    /**
+     * Returns a possibly shared array: callers must not modify it.
+     */
+    private fun points(word: String): IntArray {
+        val len = word.length
+
+        // Lower-case once, already wrapped in the '_' boundary markers used by the patterns
+        val chars = CharArray(len + 2)
+        chars[0] = BOUNDARY
+        chars[len + 1] = BOUNDARY
+        for (i in 0 until len) chars[i + 1] = Character.toLowerCase(word[i])
+        val key = String(chars, 1, len) // same as hyphenationKey(word)
+
+        // 1. Exceptions: user-defined first, then the language dictionary
+        val exception = UserExceptionManager.find(language, key) ?: language.getException(key)
+        if (exception != null) return exception.locations
+
+        // Too short to be broken anyway
+        if (len < leftMin + rightMin) return EMPTY
+
+        // 2. Patterns
+        cache[key]?.let { return it }
+
+        val computed = computePoints(chars)
+        if (cache.size >= CACHE_SIZE) cache.clear()
+        cache[key] = computed
+        return computed
+    }
+
+    /**
+     * Standard Liang algorithm on the lower-cased word wrapped in `'_'` markers.
+     */
+    private fun computePoints(chars: CharArray): IntArray {
+        val n = chars.size
+
+        // points[i] = value of the gap before chars[i]; +1 so that a pattern ending at the last char is safe
+        val points = IntArray(n + 1)
+
+        for (i in 0 until n) {
+            var node: TrieNode = trie
+
+            for (j in i until n) {
+                node = node.codePoint.get(chars[j].code) ?: break
+
+                val nodePoints = node.points
+                for (k in nodePoints.indices) {
+                    val p = nodePoints[k].toInt()
+                    if (p > points[i + k]) points[i + k] = p
+                }
+            }
         }
 
-        if (exception == null) return null
+        // The gap before chars[i] is word offset i - 1. Offsets 0 and len are never valid, whatever the minima.
+        val from = maxOf(leftMin, 1) + 1
+        val to = n - 1 - maxOf(rightMin, 1)
 
-        return exception.hyphenate()
+        var count = 0
+        for (i in from..to) if (points[i] and 1 == 1) count++
+        if (count == 0) return EMPTY
+
+        val result = IntArray(count)
+        var r = 0
+        for (i in from..to) if (points[i] and 1 == 1) result[r++] = i - 1
+        return result
     }
 
     companion object {
-        /**
-         * Dynamic cache ensuring singular, thread-safe instances per loaded language rule profile.
-         */
-        private val cached = ConcurrentHashMap<HyphenationLanguage, Hyphenator>()
+        private const val BOUNDARY = '_'
+        private const val CACHE_SIZE = 4096
+        private val EMPTY = IntArray(0)
 
         /**
-         * Retrieves a shared, thread-safe pre-compiled [Hyphenator] instance matching the specified language.
+         * One shared instance per language code.
+         */
+        private val cached = ConcurrentHashMap<String, Hyphenator>()
+
+        /**
+         * Retrieves the shared [Hyphenator] for [language], building it on first use.
          *
-         * @param language The desired hyphenation rules configuration.
-         * @return A fully initialized [Hyphenator] engine.
+         * Instances are cached by [HyphenationLanguage.code]: two language objects with the same code share
+         * the same instance.
+         *
+         * @throws IllegalStateException if the language patterns cannot be loaded.
          */
         @JvmStatic
         fun getInstance(language: HyphenationLanguage): Hyphenator {
-            return cached.computeIfAbsent(language) { Hyphenator(it) }
+            return cached.computeIfAbsent(language.code) { Hyphenator(language) }
         }
 
         /**
-         * Constructs a compiled prefix lookup tree structure from a raw map profile.
-         *
-         * @param patternObject A map tracking token length boundaries to their structural flattened contents.
-         * @return The root [TrieNode] governing character sequence paths.
+         * Drops the cached instance for [language], e.g. after changing its patterns or minima.
+         */
+        @JvmStatic
+        fun invalidate(language: HyphenationLanguage) {
+            cached.remove(language.code)
+        }
+
+        /**
+         * Builds the trie from a map of token length → concatenated patterns.
          */
         private fun createTrie(patternObject: Map<Int, String>): TrieNode {
-            var t: TrieNode
-            val tree = TrieNode()
+            val root = TrieNode()
 
-            for (entry in patternObject.entries) {
-                val key: Int = entry.key
-                val value: String = entry.value
-                val patterns = Array(value.length / key) { "" }
+            for ((length, value) in patternObject) {
+                var start = 0
 
-                var i = 0
-                while (i + key <= value.length) {
-                    patterns[i / key] = value.substring(i, i + key)
-                    i += key
-                }
+                while (start + length <= value.length) {
+                    var node = root
+                    // A pattern has at most `length` letters, hence at most length + 1 gaps
+                    val gaps = ByteArray(length + 1)
+                    var letters = 0
+                    var lastGap = -1
 
-                for (pattern in patterns) {
-                    t = tree
-
-                    for ((c, element) in pattern.withIndex()) {
-                        if (Character.isDigit(element)) continue
-
-                        val codePoint = pattern.codePointAt(c)
-                        if (t.codePoint.get(codePoint) == null) {
-                            t.codePoint.put(codePoint, TrieNode())
-                        }
-                        t = t.codePoint.get(codePoint)!!
-                    }
-
-                    val list = IntArrayList()
-                    var digitStart = -1
-
-                    for ((p, element) in pattern.withIndex()) {
-                        if (Character.isDigit(element)) {
-                            if (digitStart < 0) {
-                                digitStart = p
-                            }
-                            if (p == pattern.length - 1) {
-                                val number = pattern.substring(digitStart)
-                                list.add(number.toInt())
-                            }
-                        } else if (digitStart >= 0) {
-                            val number = pattern.substring(digitStart, p)
-                            list.add(number.toInt())
-                            digitStart = -1
+                    for (idx in start until start + length) {
+                        val c = value[idx]
+                        if (c in '0'..'9') {
+                            gaps[letters] = (c - '0').toByte()
+                            lastGap = letters
                         } else {
-                            list.add(0)
+                            node = node.codePoint.getOrPut(c.code)
+                            letters++
                         }
                     }
-                    t.points = list.toArray()
+
+                    // Trailing zeros carry no information
+                    node.points = if (lastGap < 0) TrieNode.NO_POINTS else gaps.copyOf(lastGap + 1)
+                    start += length
                 }
             }
-            return tree
+
+            trim(root)
+            return root
+        }
+
+        private fun trim(node: TrieNode) {
+            node.codePoint.trimToSize()
+            node.codePoint.forEachValue(::trim)
         }
     }
 }
