@@ -53,6 +53,8 @@ enum class ApostropheMode {
  * @property skipAllCaps Skip words written entirely in upper case (acronyms).
  * @property skipUrlsAndEmails Skip anything that looks like a URL or an e-mail address.
  * @property minWordLength Words shorter than this (in UTF-16 units) are not hyphenated.
+ * @property hyphenationSign The string inserted at every break point by [TextHyphenator.hyphenate]:
+ * [SOFT_HYPHEN] (default) for rendering, `"-"` to display the syllables, or any other marker your output format needs.
  */
 data class TextHyphenationOptions(
     val apostrophe: ApostropheMode = ApostropheMode.AUTO,
@@ -61,6 +63,7 @@ data class TextHyphenationOptions(
     val skipAllCaps: Boolean = false,
     val skipUrlsAndEmails: Boolean = true,
     val minWordLength: Int = 0,
+    val hyphenationSign: String = SOFT_HYPHEN,
 )
 
 /**
@@ -131,7 +134,7 @@ const val SOFT_HYPHEN = "­"
 
 /**
  * Hyphenates running text: splits it into words and non-words, hyphenates the words with a [Hyphenator]
- * and can render the result with any separator.
+ * and renders the result with a configurable hyphenation sign (see [TextHyphenationOptions.hyphenationSign]).
  *
  * The tokenization is lossless: concatenating the [TextToken.value]s of [tokenize] gives back the input.
  *
@@ -141,8 +144,8 @@ const val SOFT_HYPHEN = "­"
  * - runs containing digits or an inner underscore (`mp3`, `snake_case`) are skipped;
  * - hyphens split compounds into separately hyphenated parts;
  * - apostrophes are handled according to [TextHyphenationOptions.apostrophe];
- * - words already containing soft hyphens keep exactly those break points, so the operation is idempotent:
- *   hyphenating with [SOFT_HYPHEN] a text already hyphenated with [SOFT_HYPHEN] does not change it.
+ * - words already containing soft hyphens keep exactly those break points, so with the default sign the operation
+ *   is idempotent: hyphenating a text already hyphenated with [SOFT_HYPHEN] does not change it.
  *
  * Instances are immutable and thread-safe.
  *
@@ -228,14 +231,14 @@ class TextHyphenator @JvmOverloads constructor(
     }
 
     /**
-     * Returns [text] with [separator] inserted at every break point.
+     * Returns [text] with [hyphenationSign] inserted at every break point.
      *
-     * Soft hyphens of manually hyphenated words are replaced by [separator]; everything else is copied unchanged.
+     * Soft hyphens of manually hyphenated words are replaced by [hyphenationSign]; everything else is copied unchanged.
      *
-     * @param separator E.g. [SOFT_HYPHEN] (default) for rendering, `"-"` to display the syllables.
+     * @param hyphenationSign Overrides [TextHyphenationOptions.hyphenationSign] for this call.
      */
     @JvmOverloads
-    fun hyphenate(text: CharSequence, separator: String = SOFT_HYPHEN): String {
+    fun hyphenate(text: CharSequence, hyphenationSign: String = options.hyphenationSign): String {
         val sb = StringBuilder(text.length + text.length / 4)
 
         for (token in tokenize(text)) {
@@ -250,7 +253,7 @@ class TextHyphenator @JvmOverloads constructor(
 
             for (idx in token.start until token.end) {
                 if (b < breaks.size && breaks[b] == idx) {
-                    sb.append(separator)
+                    sb.append(hyphenationSign)
                     b++
                 }
                 val c = text[idx]
@@ -420,11 +423,16 @@ class TextHyphenator @JvmOverloads constructor(
 }
 
 /**
- * Shortcut for `TextHyphenator(this, options).hyphenate(text, separator)`.
+ * Shortcut for `TextHyphenator(this, options).hyphenate(text)`.
  */
 @JvmOverloads
 fun Hyphenator.hyphenateText(
     text: CharSequence,
-    separator: String = SOFT_HYPHEN,
     options: TextHyphenationOptions = TextHyphenationOptions(),
-): String = TextHyphenator(this, options).hyphenate(text, separator)
+): String = TextHyphenator(this, options).hyphenate(text)
+
+/**
+ * Shortcut for `TextHyphenator(this).hyphenate(text, hyphenationSign)`.
+ */
+fun Hyphenator.hyphenateText(text: CharSequence, hyphenationSign: String): String =
+    TextHyphenator(this).hyphenate(text, hyphenationSign)

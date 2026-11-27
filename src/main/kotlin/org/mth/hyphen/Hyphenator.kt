@@ -28,7 +28,7 @@ import java.util.concurrent.ConcurrentHashMap
 /**
  * Main coordinator for algorithmic text hyphenation backed by an optimized Trie tree framework.
  *
- * This component is a standalone adaptation of the TeX/LilyPond (Liang) hyphenation algorithm.
+ * This component is a standalone implementation of the Liang hyphenation algorithm used by TeX.
  * Runtime user exceptions ([UserExceptionManager]) take priority over the language's static exceptions,
  * which take priority over the patterns.
  *
@@ -69,6 +69,24 @@ class Hyphenator private constructor(
     fun hyphenate(@NonNls word: String): List<String> {
         if (word.isEmpty()) return emptyList()
         return splitAt(word, points(word))
+    }
+
+    /**
+     * Returns [word] with [hyphenationSign] inserted at every break point, e.g. `"al-le-gro"` with `"-"`.
+     *
+     * @param word A single word, without surrounding punctuation or spaces (for running text use [TextHyphenator]).
+     */
+    fun hyphenate(@NonNls word: String, hyphenationSign: String): String {
+        val points = points(word)
+        if (points.isEmpty()) return word
+
+        val sb = StringBuilder(word.length + points.size * hyphenationSign.length)
+        var start = 0
+        for (p in points) {
+            sb.append(word, start, p).append(hyphenationSign)
+            start = p
+        }
+        return sb.append(word, start, word.length).toString()
     }
 
     /**
