@@ -144,7 +144,7 @@ data class HyphenationException(val word: String, val locations: IntArray) {
                     require(word.length > locations.lastOr(0)) { "Invalid hyphen position in '$raw'" } // NON-NLS
                     locations.add(word.length)
                 } else {
-                    word.append(Character.toLowerCase(c))
+                    word.append(normalizeChar(c))
                 }
             }
 
@@ -157,13 +157,22 @@ data class HyphenationException(val word: String, val locations: IntArray) {
 }
 
 /**
- * Lower-cases [word] one UTF-16 unit at a time. Unlike [String.lowercase] this never changes the
+ * Normalizes a single UTF-16 unit for pattern matching: lower-case (locale-independent, length-preserving)
+ * and typographic apostrophes (`’` U+2019, `ʼ` U+02BC) mapped to the ASCII `'` used by TeX patterns.
+ */
+internal fun normalizeChar(c: Char): Char = when (c) {
+    '\u2019', '\u02BC' -> '\''
+    else -> Character.toLowerCase(c)
+}
+
+/**
+ * Lower-cases [word] one UTF-16 unit at a time (see [normalizeChar]). Unlike [String.lowercase] this never changes the
  * length of the string (e.g. `"İ"`) and does not depend on the default locale (e.g. Turkish `"I"` → `"ı"`),
  * so offsets computed on the key are valid on the original word.
  */
 fun hyphenationKey(word: String): String {
     val chars = CharArray(word.length)
-    for (i in word.indices) chars[i] = Character.toLowerCase(word[i])
+    for (i in word.indices) chars[i] = normalizeChar(word[i])
     return String(chars)
 }
 

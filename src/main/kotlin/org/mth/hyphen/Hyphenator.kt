@@ -43,6 +43,12 @@ class Hyphenator private constructor(val language: HyphenationLanguage) {
     private val rightMin: Int
 
     /**
+     * `true` if the language patterns contain rules involving the apostrophe (e.g. Italian `2'2`, `2d'`),
+     * i.e. words with elision such as `dell'anima` must be hyphenated as a whole.
+     */
+    val patternsHandleApostrophe: Boolean
+
+    /**
      * Cache of pattern results (break offsets) keyed by lower-cased word. When it exceeds [CACHE_SIZE] it is
      * simply cleared: cheaper than an LRU, lock-free, and effective on real text where few words dominate.
      * Exceptions are not cached: they can change at runtime and their lookup is already a hash map access.
@@ -62,6 +68,7 @@ class Hyphenator private constructor(val language: HyphenationLanguage) {
         leftMin = language.leftMin
         rightMin = language.rightMin
         trie = createTrie(patternsMap)
+        patternsHandleApostrophe = patternsMap.values.any { '\'' in it }
     }
 
     /**
@@ -98,7 +105,7 @@ class Hyphenator private constructor(val language: HyphenationLanguage) {
         val chars = CharArray(len + 2)
         chars[0] = BOUNDARY
         chars[len + 1] = BOUNDARY
-        for (i in 0 until len) chars[i + 1] = Character.toLowerCase(word[i])
+        for (i in 0 until len) chars[i + 1] = normalizeChar(word[i])
         val key = String(chars, 1, len) // same as hyphenationKey(word)
 
         // 1. Exceptions: user-defined first, then the language dictionary
