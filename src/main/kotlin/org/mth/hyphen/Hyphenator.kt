@@ -174,14 +174,18 @@ class Hyphenator private constructor(val language: HyphenationLanguage) {
         /**
          * Retrieves the shared [Hyphenator] for [language], building it on first use.
          *
-         * Instances are cached by [HyphenationLanguage.code]: two language objects with the same code share
-         * the same instance.
+         * Instances are cached by [HyphenationLanguage.code]. If a *different* language object with an already
+         * cached code is passed (e.g. a [TexHyphenationLanguage] reloaded from disk), the instance is rebuilt.
          *
          * @throws IllegalStateException if the language patterns cannot be loaded.
          */
         @JvmStatic
         fun getInstance(language: HyphenationLanguage): Hyphenator {
-            return cached.computeIfAbsent(language.code) { Hyphenator(language) }
+            cached[language.code]?.let { if (it.language === language) return it }
+            // Absent, or a different language object with the same code (e.g. a reloaded .tex file): rebuild
+            return cached.compute(language.code) { _, current ->
+                if (current != null && current.language === language) current else Hyphenator(language)
+            }!!
         }
 
         /**
