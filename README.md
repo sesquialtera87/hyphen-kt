@@ -1,5 +1,7 @@
 # hyphen-kt
 
+[![CI](https://github.com/sesquialtera87/hyphen-kt/actions/workflows/ci.yml/badge.svg)](https://github.com/sesquialtera87/hyphen-kt/actions/workflows/ci.yml)
+
 Hyphenation for Kotlin and Java with the Liang algorithm used by TeX.
 
 - Loads TeX hyphenation pattern files (`hyph-xx.tex` from [hyph-utf8](https://github.com/hyphenation/tex-hyphen)) from a path, a stream or a string
