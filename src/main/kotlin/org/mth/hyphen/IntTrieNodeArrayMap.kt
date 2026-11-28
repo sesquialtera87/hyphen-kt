@@ -37,7 +37,7 @@ import java.util.*
  * @param capacity The initial backing array capacity. Defaults to `0` (no allocation until the first insertion).
  * @author Mattia Marelli
  */
-class IntTrieNodeArrayMap @JvmOverloads constructor(capacity: Int = 0) {
+internal class IntTrieNodeArrayMap(capacity: Int = 0) {
 
     private var keys = if (capacity == 0) EMPTY_KEYS else IntArray(capacity)
     private var values: Array<TrieNode?> = if (capacity == 0) EMPTY_VALUES else arrayOfNulls(capacity)
@@ -124,12 +124,12 @@ class IntTrieNodeArrayMap @JvmOverloads constructor(capacity: Int = 0) {
     /**
      * Applies [action] to every child node.
      */
-    internal inline fun forEachValue(action: (TrieNode) -> Unit) {
+    inline fun forEachValue(action: (TrieNode) -> Unit) {
         for (i in 0 until size) values[i]?.let(action)
     }
 
-    private companion object {
-        val EMPTY_KEYS = IntArray(0)
-        val EMPTY_VALUES = arrayOfNulls<TrieNode>(0)
+    companion object {
+        private val EMPTY_KEYS = IntArray(0)
+        private val EMPTY_VALUES = arrayOfNulls<TrieNode>(0)
     }
 }

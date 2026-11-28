@@ -22,18 +22,60 @@
 package org.mth.hyphen
 
 /**
- * Represents a single node within the prefix lookup Trie tree structure.
+ * A node of the pattern trie.
  *
- * @property codePoint Child transitions keyed by UTF-16 char code.
+ * @property children Child transitions keyed by UTF-16 char code.
  * @property points TeX inter-letter values (0–9) of the pattern ending at this node; `points[k]` is the
  * value *before* the k-th letter of the pattern. Empty if no pattern ends here.
  * @author Mattia Marelli
  */
-class TrieNode {
-    val codePoint: IntTrieNodeArrayMap = IntTrieNodeArrayMap()
+internal class TrieNode {
+    val children: IntTrieNodeArrayMap = IntTrieNodeArrayMap()
     var points: ByteArray = NO_POINTS
 
-    internal companion object {
+    companion object {
         val NO_POINTS = ByteArray(0)
+
+        /**
+         * Builds the trie from a map of pattern length → concatenated patterns.
+         */
+        fun build(patternsByLength: Map<Int, String>): TrieNode {
+            val root = TrieNode()
+
+            for ((length, value) in patternsByLength) {
+                var start = 0
+
+                while (start + length <= value.length) {
+                    var node = root
+                    // A pattern has at most `length` letters, hence at most length + 1 gaps
+                    val gaps = ByteArray(length + 1)
+                    var letters = 0
+                    var lastGap = -1
+
+                    for (idx in start until start + length) {
+                        val c = value[idx]
+                        if (c in '0'..'9') {
+                            gaps[letters] = (c - '0').toByte()
+                            lastGap = letters
+                        } else {
+                            node = node.children.getOrPut(c.code)
+                            letters++
+                        }
+                    }
+
+                    // Trailing zeros carry no information
+                    node.points = if (lastGap < 0) NO_POINTS else gaps.copyOf(lastGap + 1)
+                    start += length
+                }
+            }
+
+            trim(root)
+            return root
+        }
+
+        private fun trim(node: TrieNode) {
+            node.children.trimToSize()
+            node.children.forEachValue(::trim)
+        }
     }
 }

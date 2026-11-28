@@ -22,7 +22,6 @@
 
 package org.mth.hyphen
 
-import org.tinylog.Logger
 import java.io.IOException
 import java.io.InputStream
 import java.io.Reader
@@ -32,23 +31,119 @@ import java.nio.file.Files
 import java.nio.file.Path
 
 /**
+ * Loads [HyphenationData] from TeX hyphenation pattern files, such as the `hyph-xx.tex` files of the
+ * [hyph-utf8](https://github.com/hyphenation/tex-hyphen) project.
+ *
+ * ```kotlin
+ * val italian = TexPatterns.load(Path.of("hyph-it.tex"))
+ * val latin = TexPatterns.load(Path.of("hyph-la-x-liturgic.tex"), leftMin = 1, rightMin = 1)
+ * ```
+ *
+ * The minima are taken, in order of priority, from the `leftMin`/`rightMin` arguments, from the file
+ * (see [TexPatternParser]) and finally default to `2`.
+ *
+ * Invalid entries are skipped; use [TexPatternParser.parse] to inspect the [TexPatternFile.warnings].
+ *
+ * @author Mattia Marelli
+ */
+object TexPatterns {
+
+    /**
+     * Reads a `.tex` file (UTF-8 by default).
+     *
+     * @throws IOException if the file cannot be read.
+     * @throws IllegalArgumentException if the file contains no patterns or a minimum is < 1.
+     */
+    @JvmStatic
+    @JvmOverloads
+    @Throws(IOException::class)
+    fun load(
+        path: Path,
+        leftMin: Int? = null,
+        rightMin: Int? = null,
+        charset: Charset = StandardCharsets.UTF_8,
+    ): HyphenationData = TexPatternParser.parse(Files.readString(path, charset)).toData(leftMin, rightMin)
+
+    /**
+     * Reads a `.tex` file from a stream (UTF-8 by default). The stream is closed.
+     *
+     * @throws IOException if the stream cannot be read.
+     * @throws IllegalArgumentException if the file contains no patterns or a minimum is < 1.
+     */
+    @JvmStatic
+    @JvmOverloads
+    @Throws(IOException::class)
+    fun load(
+        stream: InputStream,
+        leftMin: Int? = null,
+        rightMin: Int? = null,
+        charset: Charset = StandardCharsets.UTF_8,
+    ): HyphenationData = stream.reader(charset).use { load(it, leftMin, rightMin) }
+
+    /**
+     * Reads a `.tex` file from [reader]. The reader is not closed.
+     *
+     * @throws IOException if the reader fails.
+     * @throws IllegalArgumentException if the file contains no patterns or a minimum is < 1.
+     */
+    @JvmStatic
+    @JvmOverloads
+    @Throws(IOException::class)
+    fun load(reader: Reader, leftMin: Int? = null, rightMin: Int? = null): HyphenationData =
+        parse(reader.readText(), leftMin, rightMin)
+
+    /**
+     * Parses the content of a `.tex` file.
+     *
+     * @throws IllegalArgumentException if the content contains no patterns or a minimum is < 1.
+     */
+    @JvmStatic
+    @JvmOverloads
+    fun parse(content: String, leftMin: Int? = null, rightMin: Int? = null): HyphenationData =
+        TexPatternParser.parse(content).toData(leftMin, rightMin)
+}
+
+/**
  * The content of a TeX hyphenation file.
  *
  * @property patterns Liang patterns in TeX syntax (`.` as word boundary), e.g. `".ab3c"`.
- * @property exceptions Hyphen-delimited exception words from `\hyphenation{…}`, e.g. `"ta-ble"`.
+ * @property exceptions The valid entries of `\hyphenation{…}`.
  * @property leftMin Minimum left fragment declared by the file, or `null` if not declared.
  * @property rightMin Minimum right fragment declared by the file, or `null` if not declared.
+ * @property warnings Entries that were skipped and why.
  */
 data class TexPatternFile(
     val patterns: List<String>,
-    val exceptions: List<String>,
+    val exceptions: List<HyphenationException>,
     val leftMin: Int?,
     val rightMin: Int?,
-)
+    val warnings: List<String>,
+) {
+    /**
+     * Converts into [HyphenationData].
+     *
+     * @param leftMin Overrides [TexPatternFile.leftMin]; if both are absent, `2` is used.
+     * @param rightMin Overrides [TexPatternFile.rightMin]; if both are absent, `2` is used.
+     * @throws IllegalArgumentException if there are no patterns or a minimum is < 1.
+     */
+    @JvmOverloads
+    fun toData(leftMin: Int? = null, rightMin: Int? = null): HyphenationData {
+        require(patterns.isNotEmpty()) { "No \\patterns found" }
+        return HyphenationData.of(
+            leftMin ?: this.leftMin ?: DEFAULT_MIN,
+            rightMin ?: this.rightMin ?: DEFAULT_MIN,
+            patterns,
+            exceptions,
+        )
+    }
+
+    private companion object {
+        const val DEFAULT_MIN = 2
+    }
+}
 
 /**
- * Parser for TeX hyphenation pattern files, primarily the UTF-8 files of the
- * [hyph-utf8](https://github.com/hyphenation/tex-hyphen) project (`hyph-xx.tex`), but also tolerant of
+ * Parser for TeX hyphenation pattern files, primarily the UTF-8 files of hyph-utf8, but also tolerant of
  * classic 8-bit-era files.
  *
  * Supported syntax:
@@ -59,8 +154,8 @@ data class TexPatternFile(
  *   the un-sectioned form and then to `generation:`) or from `\lefthyphenmin=N` / `\righthyphenmin=N`,
  *   which take precedence.
  *
- * Other TeX commands (`\message`, `\lccode`, …) are ignored. Entries still containing a backslash after
- * decoding (e.g. `\'e` accents) are skipped with a warning.
+ * Other TeX commands (`\message`, `\lccode`, …) are ignored. Entries still containing a backslash or a brace after
+ * decoding (e.g. `\'e` accents) and malformed exceptions are skipped and reported in [TexPatternFile.warnings].
  *
  * @author Mattia Marelli
  */
@@ -71,25 +166,33 @@ object TexPatternParser {
      */
     @JvmStatic
     fun parse(content: String): TexPatternFile {
+        val warnings = ArrayList<String>()
         val (metaLeft, metaRight) = parseHyphenMins(content)
         val body = decodeCaretNotation(stripComments(content))
 
-        val left = findMinCommand(body, "lefthyphenmin") ?: metaLeft // NON-NLS
-        val right = findMinCommand(body, "righthyphenmin") ?: metaRight // NON-NLS
+        val left = findMinCommand(body, "lefthyphenmin") ?: metaLeft
+        val right = findMinCommand(body, "righthyphenmin") ?: metaRight
 
-        val patterns = blocks(body, "patterns").filter { token -> // NON-NLS
-            val ok = '\\' !in token && '{' !in token && '}' !in token
-            if (!ok) Logger.warn { "Skipping unsupported pattern '$token'" } // NON-NLS
+        val patterns = blocks(body, "patterns", warnings).filter { token ->
+            val ok = isPlain(token)
+            if (!ok) warnings += "Skipped unsupported pattern '$token'"
             ok
         }
 
-        val exceptions = blocks(body, "hyphenation").filter { token -> // NON-NLS
-            val ok = '\\' !in token && '{' !in token && '}' !in token
-            if (!ok) Logger.warn { "Skipping unsupported exception '$token'" } // NON-NLS
-            ok
+        val exceptions = blocks(body, "hyphenation", warnings).mapNotNull { token ->
+            if (!isPlain(token)) {
+                warnings += "Skipped unsupported exception '$token'"
+                return@mapNotNull null
+            }
+            try {
+                HyphenationException.parse(token)
+            } catch (e: IllegalArgumentException) {
+                warnings += "Skipped invalid exception: ${e.message}"
+                null
+            }
         }
 
-        return TexPatternFile(patterns, exceptions, left, right)
+        return TexPatternFile(patterns, exceptions, left, right, warnings)
     }
 
     /**
@@ -109,6 +212,10 @@ object TexPatternParser {
     fun parse(reader: Reader): TexPatternFile = parse(reader.readText())
 
     // ---------------------------------------------------------------------------------------------------------
+
+    private val WHITESPACE = Regex("\\s+")
+
+    private fun isPlain(token: String) = '\\' !in token && '{' !in token && '}' !in token
 
     /**
      * Removes `%` comments, keeping escaped `\%`.
@@ -165,7 +272,7 @@ object TexPatternParser {
     /**
      * Whitespace-separated entries of every `\name{…}` block.
      */
-    private fun blocks(body: String, name: String): List<String> {
+    private fun blocks(body: String, name: String, warnings: MutableList<String>): List<String> {
         val result = ArrayList<String>()
         val regex = Regex("""\\$name(?![A-Za-z])\s*\{""")
 
@@ -181,15 +288,13 @@ object TexPatternParser {
                 i++
             }
             if (depth != 0) {
-                Logger.warn { "Unterminated \\$name block" } // NON-NLS
+                warnings += "Unterminated \\$name block"
                 continue
             }
             body.substring(start, i - 1).split(WHITESPACE).filterTo(result) { it.isNotEmpty() }
         }
         return result
     }
-
-    private val WHITESPACE = Regex("\\s+")
 
     private fun findMinCommand(body: String, name: String): Int? =
         Regex("""\\$name\s*=?\s*(\d+)""").find(body)?.groupValues?.get(1)?.toInt()
@@ -224,7 +329,7 @@ object TexPatternParser {
             val trimmed = text.trim()
 
             if (!inBlock) {
-                if (trimmed == "hyphenmins:") { // NON-NLS
+                if (trimmed == "hyphenmins:") {
                     inBlock = true
                     blockIndent = indent
                 }
@@ -236,97 +341,16 @@ object TexPatternParser {
 
             when {
                 trimmed.endsWith(":") -> section = trimmed.dropLast(1).trim().lowercase()
-                trimmed.startsWith("left:") || trimmed.startsWith("right:") -> { // NON-NLS
+                trimmed.startsWith("left:") || trimmed.startsWith("right:") -> {
                     val value = trimmed.substringAfter(':').trim().toIntOrNull() ?: continue
                     val slot = sections.getOrPut(section) { intArrayOf(-1, -1) }
-                    slot[if (trimmed.startsWith("left")) 0 else 1] = value // NON-NLS
+                    slot[if (trimmed.startsWith("left")) 0 else 1] = value
                 }
             }
         }
 
-        val chosen = sections["typesetting"] ?: sections[""] ?: sections["generation"] // NON-NLS
+        val chosen = sections["typesetting"] ?: sections[""] ?: sections["generation"]
             ?: return null to null
         return chosen[0].takeIf { it >= 0 } to chosen[1].takeIf { it >= 0 }
-    }
-}
-
-/**
- * A [HyphenationLanguage] built from a TeX hyphenation file at runtime.
- *
- * ```kotlin
- * val de = TexHyphenationLanguage.fromFile("DE", Path.of("hyph-de-1996.tex"))
- * val latin = TexHyphenationLanguage.fromFile("LA_LIT", Path.of("hyph-la-x-liturgic.tex"), leftMin = 1, rightMin = 1)
- * Hyphenator.getInstance(de).hyphenate("Silbentrennung")
- * latin.data.toJson(pretty = true)   // convert once into a resource for HyphenationPattern
- * ```
- *
- * @author Mattia Marelli
- */
-class TexHyphenationLanguage private constructor(
-    override val code: String,
-    override val data: HyphenationData,
-) : HyphenationLanguage {
-
-    override fun toString(): String = "TexHyphenationLanguage($code, $data)"
-
-    companion object {
-        private const val DEFAULT_MIN = 2
-
-        /**
-         * Builds a language from already parsed content.
-         *
-         * @param leftMin Overrides the value declared in the file; if both are absent, `2` is used.
-         * @param rightMin Overrides the value declared in the file; if both are absent, `2` is used.
-         * @throws IllegalArgumentException if the file defines no patterns.
-         */
-        @JvmStatic
-        @JvmOverloads
-        fun from(code: String, file: TexPatternFile, leftMin: Int? = null, rightMin: Int? = null): TexHyphenationLanguage {
-            require(file.patterns.isNotEmpty()) { "No \\patterns found for language $code" } // NON-NLS
-
-            val data = HyphenationData.ofRaw(
-                leftMin ?: file.leftMin ?: DEFAULT_MIN,
-                rightMin ?: file.rightMin ?: DEFAULT_MIN,
-                file.patterns,
-                file.exceptions,
-            )
-            return TexHyphenationLanguage(code, data)
-        }
-
-        /**
-         * Parses [content] (the text of a `.tex` file).
-         */
-        @JvmStatic
-        @JvmOverloads
-        fun fromString(code: String, content: String, leftMin: Int? = null, rightMin: Int? = null) =
-            from(code, TexPatternParser.parse(content), leftMin, rightMin)
-
-        /**
-         * Reads a `.tex` file (UTF-8 by default).
-         */
-        @JvmStatic
-        @JvmOverloads
-        @Throws(IOException::class)
-        fun fromFile(
-            code: String,
-            path: Path,
-            leftMin: Int? = null,
-            rightMin: Int? = null,
-            charset: Charset = StandardCharsets.UTF_8,
-        ) = from(code, TexPatternParser.parse(path, charset), leftMin, rightMin)
-
-        /**
-         * Reads a `.tex` file from a stream (UTF-8 by default). The stream is closed.
-         */
-        @JvmStatic
-        @JvmOverloads
-        @Throws(IOException::class)
-        fun fromStream(
-            code: String,
-            stream: InputStream,
-            leftMin: Int? = null,
-            rightMin: Int? = null,
-            charset: Charset = StandardCharsets.UTF_8,
-        ) = stream.reader(charset).use { fromString(code, it.readText(), leftMin, rightMin) }
     }
 }

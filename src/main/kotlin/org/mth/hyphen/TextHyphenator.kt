@@ -56,7 +56,7 @@ enum class ApostropheMode {
  * @property hyphenationSign The string inserted at every break point by [TextHyphenator.hyphenate]:
  * [SOFT_HYPHEN] (default) for rendering, `"-"` to display the syllables, or any other marker your output format needs.
  */
-data class TextHyphenationOptions(
+data class TextHyphenationOptions @JvmOverloads constructor(
     val apostrophe: ApostropheMode = ApostropheMode.AUTO,
     val hyphenateCompounds: Boolean = true,
     val skipCamelCase: Boolean = true,
@@ -156,7 +156,7 @@ class TextHyphenator @JvmOverloads constructor(
     val options: TextHyphenationOptions = TextHyphenationOptions(),
 ) {
     private val splitApostrophes = when (options.apostrophe) {
-        ApostropheMode.AUTO -> !hyphenator.patternsHandleApostrophe
+        ApostropheMode.AUTO -> !hyphenator.data.patternsHandleApostrophe
         ApostropheMode.PART_OF_WORD -> false
         ApostropheMode.SPLIT -> true
     }
@@ -351,7 +351,7 @@ class TextHyphenator @JvmOverloads constructor(
             var s = start
             while (s < end && !Character.isLetterOrDigit(text[s])) s++
 
-            if (startsWithIgnoreCase(text, s, end, "www.") || startsWithIgnoreCase(text, s, end, "mailto:")) return true // NON-NLS
+            if (startsWithIgnoreCase(text, s, end, "www.") || startsWithIgnoreCase(text, s, end, "mailto:")) return true
 
             for (idx in s until end) {
                 when (text[idx]) {

@@ -22,43 +22,48 @@
 
 package org.mth.hyphen
 
-import org.jetbrains.annotations.NonNls
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Main coordinator for algorithmic text hyphenation backed by an optimized Trie tree framework.
+ * Hyphenates single words with the Liang algorithm used by TeX.
  *
- * This component is a standalone implementation of the Liang hyphenation algorithm used by TeX.
- * Runtime user exceptions ([UserExceptionManager]) take priority over the language's static exceptions,
- * which take priority over the patterns.
+ * Break points are taken, in order of priority, from:
+ * 1. the injected [exceptions] (see [HyphenationExceptions]);
+ * 2. the exceptions of the pattern file ([HyphenationData.exceptions]);
+ * 3. the patterns.
  *
- * Instances are immutable after construction and thread-safe.
+ * Instances are immutable (apart from an internal result cache) and thread-safe: create one per language and
+ * configuration and share it. Creating several instances on the same [HyphenationData] is cheap, because the
+ * pattern trie is built once and shared.
+ *
+ * ```kotlin
+ * val hyphenator = Hyphenator.builder(TexPatterns.load(Path.of("hyph-it.tex")))
+ *     .exceptions(myExceptions)
+ *     .build()
+ * hyphenator.hyphenate("allegro")   // [al, le, gro]
+ * ```
+ *
+ * For running text, see [TextHyphenator].
  *
  * @author Mattia Marelli
  */
 class Hyphenator private constructor(
-    val language: HyphenationLanguage,
     /**
-     * The data this instance was built from (snapshot of [HyphenationLanguage.data]).
+     * The patterns and minima in use (already adjusted with [Builder.minima]).
      */
     val data: HyphenationData,
+    /**
+     * The injected exceptions.
+     */
+    val exceptions: HyphenationExceptions,
+    cacheSize: Int,
 ) {
+    private val trie: TrieNode = data.trie.value
+    private val leftMin = data.leftMin
+    private val rightMin = data.rightMin
 
-    private val trie: TrieNode = createTrie(data.patternsByLength)
-    private val leftMin: Int = data.leftMin
-    private val rightMin: Int = data.rightMin
-
-    /**
-     * See [HyphenationData.patternsHandleApostrophe].
-     */
-    val patternsHandleApostrophe: Boolean get() = data.patternsHandleApostrophe
-
-    /**
-     * Cache of pattern results (break offsets) keyed by lower-cased word. When it exceeds [CACHE_SIZE] it is
-     * simply cleared: cheaper than an LRU, lock-free, and effective on real text where few words dominate.
-     * Exceptions are not cached: they can change at runtime and their lookup is already a hash map access.
-     */
-    private val cache = ConcurrentHashMap<String, IntArray>()
+    private val cacheSize = cacheSize
+    private val cache: ConcurrentHashMap<String, IntArray>? = if (cacheSize > 0) ConcurrentHashMap() else null
 
     /**
      * Segments [word] into syllables.
@@ -66,7 +71,7 @@ class Hyphenator private constructor(
      * @param word A single word, without surrounding punctuation or spaces.
      * @return The syllables, preserving the original capitalization; an empty list for an empty word.
      */
-    fun hyphenate(@NonNls word: String): List<String> {
+    fun hyphenate(word: String): List<String> {
         if (word.isEmpty()) return emptyList()
         return splitAt(word, points(word))
     }
@@ -76,7 +81,7 @@ class Hyphenator private constructor(
      *
      * @param word A single word, without surrounding punctuation or spaces (for running text use [TextHyphenator]).
      */
-    fun hyphenate(@NonNls word: String, hyphenationSign: String): String {
+    fun hyphenate(word: String, hyphenationSign: String): String {
         val points = points(word)
         if (points.isEmpty()) return word
 
@@ -96,7 +101,7 @@ class Hyphenator private constructor(
      *
      * @return Strictly increasing offsets in `1 until word.length`; an empty array if no break is allowed.
      */
-    fun hyphenationPoints(@NonNls word: String): IntArray {
+    fun hyphenationPoints(word: String): IntArray {
         if (word.isEmpty()) return EMPTY
         // The internal arrays are shared (cache, exceptions): never expose them
         return points(word).copyOf()
@@ -105,34 +110,37 @@ class Hyphenator private constructor(
     /**
      * Returns a possibly shared array: callers must not modify it.
      */
-    private fun points(word: String): IntArray {
+    internal fun points(word: String): IntArray {
         val len = word.length
+        if (len == 0) return EMPTY
 
-        // Lower-case once, already wrapped in the '_' boundary markers used by the patterns
+        // Normalize once, already wrapped in the boundary markers used by the patterns
         val chars = CharArray(len + 2)
-        chars[0] = BOUNDARY
-        chars[len + 1] = BOUNDARY
+        chars[0] = HyphenationData.BOUNDARY
+        chars[len + 1] = HyphenationData.BOUNDARY
         for (i in 0 until len) chars[i + 1] = normalizeChar(word[i])
         val key = String(chars, 1, len) // same as hyphenationKey(word)
 
-        // 1. Exceptions: user-defined first, then the language dictionary
-        val exception = UserExceptionManager.find(language, key) ?: data.getException(key)
-        if (exception != null) return exception.locations
+        // 1-2. Exceptions: injected first, then the pattern file
+        val exception = exceptions.find(key) ?: data.getException(key)
+        if (exception != null) return exception.rawLocations
 
         // Too short to be broken anyway
         if (len < leftMin + rightMin) return EMPTY
 
-        // 2. Patterns
+        // 3. Patterns
+        val cache = cache ?: return computePoints(chars)
         cache[key]?.let { return it }
 
         val computed = computePoints(chars)
-        if (cache.size >= CACHE_SIZE) cache.clear()
+        // Cleared when full: cheaper than an LRU, lock-free, and effective on real text where few words dominate
+        if (cache.size >= cacheSize) cache.clear()
         cache[key] = computed
         return computed
     }
 
     /**
-     * Standard Liang algorithm on the lower-cased word wrapped in `'_'` markers.
+     * Standard Liang algorithm on the normalized word wrapped in boundary markers.
      */
     private fun computePoints(chars: CharArray): IntArray {
         val n = chars.size
@@ -144,7 +152,7 @@ class Hyphenator private constructor(
             var node: TrieNode = trie
 
             for (j in i until n) {
-                node = node.codePoint.get(chars[j].code) ?: break
+                node = node.children.get(chars[j].code) ?: break
 
                 val nodePoints = node.points
                 for (k in nodePoints.indices) {
@@ -154,9 +162,9 @@ class Hyphenator private constructor(
             }
         }
 
-        // The gap before chars[i] is word offset i - 1. Offsets 0 and len are never valid, whatever the minima.
-        val from = maxOf(leftMin, 1) + 1
-        val to = n - 1 - maxOf(rightMin, 1)
+        // The gap before chars[i] is word offset i - 1
+        val from = leftMin + 1
+        val to = n - 1 - rightMin
 
         var count = 0
         for (i in from..to) if (points[i] and 1 == 1) count++
@@ -168,86 +176,62 @@ class Hyphenator private constructor(
         return result
     }
 
+    override fun toString() = "Hyphenator(leftMin=$leftMin, rightMin=$rightMin, patterns=${data.patternCount})"
+
+    /**
+     * Configures a [Hyphenator].
+     */
+    class Builder internal constructor(private val data: HyphenationData) {
+        private var leftMin = data.leftMin
+        private var rightMin = data.rightMin
+        private var exceptions = HyphenationExceptions.NONE
+        private var cacheSize = DEFAULT_CACHE_SIZE
+
+        /**
+         * Overrides the minima of the pattern file, e.g. `minima(1, 1)` to split every syllable of sung lyrics.
+         *
+         * @throws IllegalArgumentException if a value is < 1.
+         */
+        fun minima(leftMin: Int, rightMin: Int) = apply {
+            require(leftMin >= 1 && rightMin >= 1) { "Minima must be >= 1 (left=$leftMin, right=$rightMin)" }
+            this.leftMin = leftMin
+            this.rightMin = rightMin
+        }
+
+        /**
+         * Exceptions supplied by the caller, consulted before those of the pattern file.
+         */
+        fun exceptions(exceptions: HyphenationExceptions) = apply { this.exceptions = exceptions }
+
+        /**
+         * Maximum number of cached pattern results (default 4096); `0` disables the cache.
+         */
+        fun cacheSize(size: Int) = apply {
+            require(size >= 0) { "Cache size must be >= 0" }
+            this.cacheSize = size
+        }
+
+        fun build(): Hyphenator = Hyphenator(data.withMinima(leftMin, rightMin), exceptions, cacheSize)
+    }
+
     companion object {
-        private const val BOUNDARY = '_'
-        private const val CACHE_SIZE = 4096
         private val EMPTY = IntArray(0)
 
-        private data class CacheKey(val code: String, val leftMin: Int, val rightMin: Int)
-
         /**
-         * One shared instance per (code, minima).
+         * Default maximum number of cached pattern results.
          */
-        private val cached = ConcurrentHashMap<CacheKey, Hyphenator>()
+        const val DEFAULT_CACHE_SIZE = 4096
 
         /**
-         * Retrieves the shared [Hyphenator] for [language], building it on first use.
-         *
-         * Instances are cached by code and minima, so a language and its [HyphenationLanguage.withMinima] variants
-         * coexist. If the language returns a *different* [HyphenationData] than the cached instance was built from
-         * (e.g. a [TexHyphenationLanguage] reloaded from disk with the same code), the instance is rebuilt.
-         *
-         * @throws IllegalStateException if the language data cannot be loaded.
+         * Starts configuring a hyphenator for [data].
          */
         @JvmStatic
-        fun getInstance(language: HyphenationLanguage): Hyphenator {
-            val data = language.data
-            val key = CacheKey(language.code, data.leftMin, data.rightMin)
-
-            cached[key]?.let { if (it.data === data) return it }
-            return cached.compute(key) { _, current ->
-                if (current != null && current.data === data) current else Hyphenator(language, data)
-            }!!
-        }
+        fun builder(data: HyphenationData) = Builder(data)
 
         /**
-         * Drops every cached instance for the code of [language] (all minima).
+         * A hyphenator with the minima of [data], no injected exceptions and the default cache.
          */
         @JvmStatic
-        fun invalidate(language: HyphenationLanguage) {
-            cached.keys.removeIf { it.code == language.code }
-        }
-
-        /**
-         * Builds the trie from a map of token length → concatenated patterns.
-         */
-        private fun createTrie(patternObject: Map<Int, String>): TrieNode {
-            val root = TrieNode()
-
-            for ((length, value) in patternObject) {
-                var start = 0
-
-                while (start + length <= value.length) {
-                    var node = root
-                    // A pattern has at most `length` letters, hence at most length + 1 gaps
-                    val gaps = ByteArray(length + 1)
-                    var letters = 0
-                    var lastGap = -1
-
-                    for (idx in start until start + length) {
-                        val c = value[idx]
-                        if (c in '0'..'9') {
-                            gaps[letters] = (c - '0').toByte()
-                            lastGap = letters
-                        } else {
-                            node = node.codePoint.getOrPut(c.code)
-                            letters++
-                        }
-                    }
-
-                    // Trailing zeros carry no information
-                    node.points = if (lastGap < 0) TrieNode.NO_POINTS else gaps.copyOf(lastGap + 1)
-                    start += length
-                }
-            }
-
-            trim(root)
-            return root
-        }
-
-        private fun trim(node: TrieNode) {
-            node.codePoint.trimToSize()
-            node.codePoint.forEachValue(::trim)
-        }
+        fun of(data: HyphenationData): Hyphenator = Builder(data).build()
     }
 }
