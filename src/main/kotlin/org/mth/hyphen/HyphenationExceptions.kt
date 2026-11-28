@@ -40,8 +40,8 @@ fun interface HyphenationExceptions {
     /**
      * Returns the exception for [key], or `null`.
      *
-     * @param key The normalized word (see [hyphenationKey]): implementations should store their words normalized
-     * in the same way, which [HyphenationException.parse] already does.
+     * @param key The normalized word: in Unicode NFC, then lower-cased with [hyphenationKey]. Implementations should
+     * store their words normalized in the same way, which [HyphenationException] already does.
      */
     fun find(key: String): HyphenationException?
 
@@ -102,16 +102,18 @@ class InMemoryExceptions : HyphenationExceptions {
     }
 
     /**
-     * Removes the exception for [word] (case-insensitive; hyphens are ignored).
+     * Removes the exception for [word] (case-insensitive, any Unicode form; hyphens are ignored).
      *
      * @return `true` if an exception was removed.
      */
-    fun remove(word: String): Boolean = map.remove(hyphenationKey(word.replace("-", ""))) != null
+    fun remove(word: String): Boolean = map.remove(keyOf(word)) != null
 
     /**
-     * Whether an exception exists for [word] (case-insensitive; hyphens are ignored).
+     * Whether an exception exists for [word] (case-insensitive, any Unicode form; hyphens are ignored).
      */
-    operator fun contains(word: String): Boolean = map.containsKey(hyphenationKey(word.replace("-", "")))
+    operator fun contains(word: String): Boolean = map.containsKey(keyOf(word))
+
+    private fun keyOf(word: String) = hyphenationKey(Nfc.normalize(word.replace("-", "")))
 
     /**
      * Removes all exceptions.

@@ -65,6 +65,20 @@ class HyphenatorTest {
     }
 
     @Test
+    fun `never breaks before a combining mark`() {
+        // "q" + COMBINING ACUTE has no precomposed form, so the mark stays a separate char
+        assertEquals(listOf("q\u0301x"), hyphenator("q1").hyphenate("q\u0301x"))
+        assertEquals(listOf("q\u0301", "x"), hyphenator("1x").hyphenate("q\u0301x"))
+    }
+
+    @Test
+    fun `never splits a surrogate pair`() {
+        // A pattern ending with a lone high surrogate would allow a break between the two halves of "𝔞"
+        val h = Hyphenator.of(HyphenationData.of(1, 1, listOf("\uD8351")))
+        assertEquals(listOf("x𝔞y"), h.hyphenate("x𝔞y"))
+    }
+
+    @Test
     fun `capitalization is preserved`() {
         assertEquals(listOf("A", "B", "C", "D"), hyphenator("1b", "1c", "1d").hyphenate("ABCD"))
     }

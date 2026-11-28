@@ -55,6 +55,14 @@ class HyphenationExceptionTest {
     }
 
     @Test
+    fun `breaks inside a character are rejected`() {
+        assertThrows<IllegalArgumentException> { HyphenationException("q\u0301x", intArrayOf(1)) }
+        assertThrows<IllegalArgumentException> { HyphenationException.parse("q-\u0301x") }
+        assertThrows<IllegalArgumentException> { HyphenationException("x𝔞", intArrayOf(2)) }
+        assertEquals(listOf("q\u0301", "x"), HyphenationException.parse("q\u0301-x").split("Q\u0301X").map { it.lowercase() })
+    }
+
+    @Test
     fun `toRawString is the inverse of parse`() {
         for (raw in listOf("al-le-gro", "a-b", "bach", "pa-le-stri-na")) {
             assertEquals(raw, HyphenationException.parse(raw).toRawString())

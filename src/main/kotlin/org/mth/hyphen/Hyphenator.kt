@@ -32,6 +32,9 @@ import java.util.concurrent.ConcurrentHashMap
  * 2. the exceptions of the pattern file ([HyphenationData.exceptions]);
  * 3. the patterns.
  *
+ * Words are normalized to Unicode NFC before matching, so text in decomposed form (a letter followed by a combining
+ * accent) is hyphenated like its precomposed equivalent; offsets always refer to the word as it was passed.
+ *
  * Instances are immutable (apart from an internal result cache) and thread-safe: create one per language and
  * configuration and share it. Creating several instances on the same [HyphenationData] is cheap, because the
  * pattern trie is built once and shared.
@@ -109,10 +112,22 @@ class Hyphenator private constructor(
 
     /**
      * Returns a possibly shared array: callers must not modify it.
+     *
+     * Words not in NFC (e.g. `e` + combining accent instead of `è`) are normalized first, and the resulting
+     * offsets are mapped back to the original word.
      */
     internal fun points(word: String): IntArray {
+        if (word.isEmpty()) return EMPTY
+        val nfc = Nfc.of(word) ?: return normalizedPoints(word)
+        val points = normalizedPoints(nfc.text)
+        return if (points.isEmpty()) points else nfc.offsetsToOriginal(points)
+    }
+
+    /**
+     * [points] for a word in NFC.
+     */
+    private fun normalizedPoints(word: String): IntArray {
         val len = word.length
-        if (len == 0) return EMPTY
 
         // Normalize once, already wrapped in the boundary markers used by the patterns
         val chars = CharArray(len + 2)
@@ -162,17 +177,18 @@ class Hyphenator private constructor(
             }
         }
 
-        // The gap before chars[i] is word offset i - 1
+        // The gap before chars[i] is word offset i - 1. A break is allowed by an odd value, but never inside
+        // a character: before a combining mark or between the two halves of a surrogate pair.
         val from = leftMin + 1
         val to = n - 1 - rightMin
 
         var count = 0
-        for (i in from..to) if (points[i] and 1 == 1) count++
+        for (i in from..to) if (points[i] and 1 == 1 && !isInsideCharacter(chars[i])) count++
         if (count == 0) return EMPTY
 
         val result = IntArray(count)
         var r = 0
-        for (i in from..to) if (points[i] and 1 == 1) result[r++] = i - 1
+        for (i in from..to) if (points[i] and 1 == 1 && !isInsideCharacter(chars[i])) result[r++] = i - 1
         return result
     }
 
