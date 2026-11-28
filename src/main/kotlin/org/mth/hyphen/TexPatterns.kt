@@ -128,7 +128,7 @@ data class TexPatternFile(
      */
     @JvmOverloads
     fun toData(leftMin: Int? = null, rightMin: Int? = null): HyphenationData {
-        require(patterns.isNotEmpty()) { "No \\patterns found" }
+        require(patterns.isNotEmpty()) { "No patterns found" }
         return HyphenationData.of(
             leftMin ?: this.leftMin ?: DEFAULT_MIN,
             rightMin ?: this.rightMin ?: DEFAULT_MIN,

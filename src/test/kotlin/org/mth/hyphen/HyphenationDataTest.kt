@@ -32,6 +32,13 @@ class HyphenationDataTest {
     }
 
     @Test
+    fun `patterns identical after normalization are kept once`() {
+        val data = HyphenationData.of(1, 1, listOf("2b'", "2b’", "2B'", "a1b"))
+        assertEquals(2, data.patternCount)
+        assertEquals(setOf("2b'", "a1b"), data.patterns().toSet())
+    }
+
+    @Test
     fun `apostrophe patterns are detected`() {
         assertTrue(HyphenationData.of(2, 2, listOf("2'2")).patternsHandleApostrophe)
         assertFalse(HyphenationData.of(2, 2, listOf("a1b")).patternsHandleApostrophe)

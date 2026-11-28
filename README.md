@@ -4,7 +4,7 @@
 
 Hyphenation for Kotlin and Java with the Liang algorithm used by TeX.
 
-- Loads TeX hyphenation pattern files (`hyph-xx.tex` from [hyph-utf8](https://github.com/hyphenation/tex-hyphen)) from a path, a stream or a string
+- Loads TeX hyphenation pattern files (`hyph-xx.tex` from [hyph-utf8](https://github.com/hyphenation/tex-hyphen)) and their plain-text versions (`.pat.txt`, `.hyp.txt`) from a path, a stream or a string
 - Exceptions supplied by your application, with priority over the patterns
 - Hyphenation of running text, with a configurable hyphenation sign
 - Unicode-aware: text in decomposed form is normalized (NFC), offsets always refer to the original text, and a break never splits a character
@@ -119,6 +119,15 @@ String text = new TextHyphenator(hyphenator).hyphenate("L'amore muove il sole", 
 No patterns are bundled. The most complete collection is [hyph-utf8](https://github.com/hyphenation/tex-hyphen/tree/master/hyph-utf8/tex/generic/hyph-utf8/patterns/tex), also shipped with every TeX distribution.
 
 The parser reads `\patterns{…}` and `\hyphenation{…}` blocks, `%` comments and the `^^xx` character notation, and takes the minima from the hyph-utf8 metadata header or from `\lefthyphenmin` / `\righthyphenmin`. Entries it cannot use are skipped and listed in `TexPatternParser.parse(...).warnings`.
+
+The plain-text files from the [`txt` directory](https://github.com/hyphenation/tex-hyphen/tree/master/hyph-utf8/tex/generic/hyph-utf8/patterns/txt) of hyph-utf8 work too: one pattern per line in `hyph-xx.pat.txt`, one exception per line in the optional `hyph-xx.hyp.txt`. They do not declare the minima, so pass them explicitly (the values are in the header of the corresponding `.tex` file):
+
+```kotlin
+val english = PlainPatterns.load(
+    Path.of("hyph-en-us.pat.txt"), Path.of("hyph-en-us.hyp.txt"),
+    leftMin = 2, rightMin = 3,
+)
+```
 
 **Licensing.** Each pattern file has its own license, often different from this library's (LPPL, MIT and others). If you distribute pattern files with your application, check the license stated in each file.
 
