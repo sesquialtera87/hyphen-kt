@@ -1,0 +1,122 @@
+# hyphen-kt
+
+Hyphenation for Kotlin and Java with the Liang algorithm used by TeX.
+
+- Loads TeX hyphenation pattern files (`hyph-xx.tex` from [hyph-utf8](https://github.com/hyphenation/tex-hyphen)) from a path, a stream or a string
+- Exceptions supplied by your application, with priority over the patterns
+- Hyphenation of running text, with a configurable hyphenation sign
+- Immutable, thread-safe hyphenators; no global state
+- No dependencies besides the Kotlin standard library; Java 17+
+
+## Installation
+
+The library is not published to Maven Central yet. You can use it through [JitPack](https://jitpack.io):
+
+```xml
+<repositories>
+    <repository>
+        <id>jitpack.io</id>
+        <url>https://jitpack.io</url>
+    </repository>
+</repositories>
+
+<dependency>
+    <groupId>com.github.sesquialtera87</groupId>
+    <artifactId>hyphen-kt</artifactId>
+    <version>TAG</version> <!-- a release tag or a commit hash -->
+</dependency>
+```
+
+or build it locally with `mvn install` and depend on `org.mth:hyphen-kt:0.1.0-SNAPSHOT`.
+
+## Usage
+
+### Words
+
+```kotlin
+val italian = TexPatterns.load(Path.of("hyph-it.tex"))
+val hyphenator = Hyphenator.of(italian)
+
+hyphenator.hyphenate("allegro")             // [al, le, gro]
+hyphenator.hyphenate("Allegro", "-")        // "Al-le-gro"
+hyphenator.hyphenationPoints("allegro")     // [2, 4]
+```
+
+The minimum number of characters before and after a break is read from the pattern file and can be overridden:
+
+```kotlin
+val latin = TexPatterns.load(Path.of("hyph-la-x-liturgic.tex"), leftMin = 1, rightMin = 1)
+
+// or per hyphenator: the pattern trie is shared, so this is cheap
+val lyrics = Hyphenator.builder(italian).minima(1, 1).build()
+lyrics.hyphenate("amore")                   // [a, mo, re]
+```
+
+### Running text
+
+`TextHyphenator` splits text into words, hyphenates them and inserts a hyphenation sign (a soft hyphen, U+00AD, by default):
+
+```kotlin
+val text = TextHyphenator(hyphenator, TextHyphenationOptions(hyphenationSign = "-"))
+text.hyphenate("Dell'anima, un intervento socio-economico.")
+// Del-l'a-ni-ma, un in-ter-ven-to so-cio-eco-no-mi-co.
+```
+
+- Elision is handled according to the patterns (`del-l'a-ni-ma` in Italian, `shouldn't` left alone in English)
+- Parts of hyphenated compounds are hyphenated separately
+- Numbers, identifiers (`snake_case`, `camelCase`), URLs and e-mail addresses are skipped
+- Words that already contain soft hyphens keep exactly those break points, so hyphenating twice with the default sign changes nothing
+- `tokenize()` and `breakOffsets()` give access to words, break points and offsets, e.g. to show them in an editor
+
+See `TextHyphenationOptions` for all the options.
+
+### Exceptions
+
+Words with fixed break points are looked up first in the exceptions you inject, then in the `\hyphenation` list of the pattern file, and only then computed from the patterns. Words are matched case-insensitively.
+
+```kotlin
+val exceptions = InMemoryExceptions()
+exceptions.add("Pa-le-stri-na")
+exceptions.add("Bach")                      // no hyphens: never hyphenate this word
+
+val hyphenator = Hyphenator.builder(italian)
+    .exceptions(exceptions)
+    .build()
+```
+
+Changes to the exceptions take effect immediately. Persistence is up to you: `toRawStrings()` and `addAll()` convert to and from the hyphen-delimited form (`"pa-le-stri-na"`).
+
+`HyphenationExceptions` is a functional interface, so any lookup can be plugged in. It is called for every word and possibly from several threads, so it must be fast and thread-safe:
+
+```kotlin
+val hyphenator = Hyphenator.builder(italian)
+    .exceptions { key -> myDictionary[key] }  // key: the lower-cased word
+    .build()
+```
+
+### Java
+
+```java
+HyphenationData data = TexPatterns.load(Path.of("hyph-it.tex"));
+InMemoryExceptions exceptions = new InMemoryExceptions();
+exceptions.add("Pa-le-stri-na");
+
+Hyphenator hyphenator = Hyphenator.builder(data)
+        .exceptions(exceptions)
+        .build();
+
+List<String> syllables = hyphenator.hyphenate("allegro");
+String text = new TextHyphenator(hyphenator).hyphenate("L'amore muove il sole", "-");
+```
+
+## Pattern files
+
+No patterns are bundled. The most complete collection is [hyph-utf8](https://github.com/hyphenation/tex-hyphen/tree/master/hyph-utf8/tex/generic/hyph-utf8/patterns/tex), also shipped with every TeX distribution.
+
+The parser reads `\patterns{…}` and `\hyphenation{…}` blocks, `%` comments and the `^^xx` character notation, and takes the minima from the hyph-utf8 metadata header or from `\lefthyphenmin` / `\righthyphenmin`. Entries it cannot use are skipped and listed in `TexPatternParser.parse(...).warnings`.
+
+**Licensing.** Each pattern file has its own license, often different from this library's (LPPL, MIT and others). If you distribute pattern files with your application, check the license stated in each file.
+
+## License
+
+[MIT](LICENSE)
