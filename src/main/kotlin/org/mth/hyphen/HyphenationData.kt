@@ -99,6 +99,7 @@ class HyphenationData private constructor(
          *
          * @param patterns Liang patterns in TeX syntax (`.` as word boundary; `_` is accepted too), e.g. `".ab3c"`.
          * They are normalized like the words to hyphenate: Unicode NFC, then [hyphenationKey].
+         * Patterns that become identical after normalization are kept once.
          * @param exceptions Exceptions; duplicates are resolved in favour of the last one.
          * @throws IllegalArgumentException if there are no patterns or the minima are < 1.
          */
@@ -111,6 +112,7 @@ class HyphenationData private constructor(
             exceptions: Iterable<HyphenationException> = emptyList(),
         ): HyphenationData {
             val grouped = HashMap<Int, StringBuilder>()
+            val seen = HashSet<String>()
             for (raw in patterns) {
                 if (raw.isEmpty()) continue
                 val pattern = normalizePattern(raw)
@@ -118,7 +120,8 @@ class HyphenationData private constructor(
                     val c = pattern[i]
                     if (c == '.') BOUNDARY else normalizeChar(c)
                 }
-                grouped.getOrPut(chars.size) { StringBuilder() }.append(chars)
+                // Identical patterns after normalization (e.g. ' and ’ variants) are kept once
+                if (seen.add(String(chars))) grouped.getOrPut(chars.size) { StringBuilder() }.append(chars)
             }
 
             val byWord = LinkedHashMap<String, HyphenationException>()

@@ -6,6 +6,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `PlainPatterns` loads the plain-text pattern files of hyph-utf8 (`hyph-xx.pat.txt` and, optionally,
+  `hyph-xx.hyp.txt`) from a `Path`, `InputStream`, `Reader` or `String`. The minima are passed explicitly.
+
+### Changed
+
+- Patterns that are identical after normalization (e.g. the `'` and `’` variants in the plain-text files, or Greek
+  letters with oxia and with tonos) are kept once, so `HyphenationData.patternCount` counts distinct patterns.
+
 ## [0.1.0] - 2026-11-28
 
 First release, extracted from the hyphenation package of JLilyEditor.
