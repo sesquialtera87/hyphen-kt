@@ -1,0 +1,35 @@
+# Changelog
+
+All notable changes to this project are documented in this file.
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [0.1.0] - 2026-11-28
+
+First release, extracted from the hyphenation package of JLilyEditor.
+
+### Added
+
+- Liang (TeX) hyphenation with `Hyphenator`, configured through a builder: minima, injected exceptions, result cache.
+  Instances are immutable and thread-safe; the pattern trie is built once per `HyphenationData` and shared.
+- `TexPatterns` loads TeX hyphenation files (`hyph-xx.tex` from hyph-utf8) from a `Path`, `InputStream`, `Reader`
+  or `String`. The parser handles comments, `^^` notation and the minima declared in the metadata header or with
+  `\lefthyphenmin` / `\righthyphenmin`; skipped entries are reported in `TexPatternFile.warnings`.
+- Injectable exceptions through the `HyphenationExceptions` functional interface, with the thread-safe
+  `InMemoryExceptions` implementation. Injected exceptions take priority over the `\hyphenation` list of the file.
+- `TextHyphenator` hyphenates running text with a configurable hyphenation sign: elision according to the patterns,
+  compounds, skipped numbers, identifiers, URLs and e-mail addresses, existing soft hyphens kept.
+- Unicode support: words, exceptions and patterns are normalized to NFC, break offsets always refer to the original
+  text, and a break never splits a character (combining marks, surrogate pairs).
+- Usable from Java; `Automatic-Module-Name` is `org.mth.hyphen`.
+
+### Fixed
+
+Compared with the code in JLilyEditor:
+
+- The minima declared in the pattern data were ignored.
+- Lower-casing depended on the default locale (e.g. Turkish) and could change the length of a word.
+- Exceptions did not match capitalized words.
+- Exceptions with leading, trailing or consecutive hyphens were accepted and produced empty syllables.
+
+[0.1.0]: https://github.com/sesquialtera87/hyphen-kt/releases/tag/v0.1.0
