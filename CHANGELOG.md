@@ -4,6 +4,8 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
 ## [0.1.0] - 2026-11-28
 
 First release, extracted from the hyphenation package of JLilyEditor.
@@ -32,4 +34,5 @@ Compared with the code in JLilyEditor:
 - Exceptions did not match capitalized words.
 - Exceptions with leading, trailing or consecutive hyphens were accepted and produced empty syllables.
 
+[Unreleased]: https://github.com/sesquialtera87/hyphen-kt/compare/v0.1.0...HEAD
 [0.1.0]: https://github.com/sesquialtera87/hyphen-kt/releases/tag/v0.1.0
