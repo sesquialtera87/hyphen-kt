@@ -28,7 +28,8 @@ package org.mth.hyphen
  * An exception with no [locations] is valid and means "never hyphenate this word" (as in TeX's `\hyphenation`).
  *
  * @param word The unhyphenated word, in any case: it is normalized (see [hyphenationKey]).
- * @param locations Strictly increasing offsets in `1 until word.length` where a break is allowed.
+ * @param locations Strictly increasing offsets in `1 until word.length` where a break is allowed; a break cannot
+ * precede a combining mark or split a surrogate pair.
  * @author Mattia Marelli
  */
 class HyphenationException(word: String, locations: IntArray) {
@@ -45,6 +46,7 @@ class HyphenationException(word: String, locations: IntArray) {
         var previous = 0
         for (offset in offsets) {
             require(offset > previous && offset < word.length) { "Invalid break offsets for '$word'" }
+            require(!isInsideCharacter(word[offset])) { "Break inside a character in '$word' at $offset" }
             previous = offset
         }
     }
@@ -146,6 +148,17 @@ fun hyphenationKey(word: String): String {
     val chars = CharArray(word.length)
     for (i in word.indices) chars[i] = normalizeChar(word[i])
     return String(chars)
+}
+
+/**
+ * Whether a break before [c] would split a character: [c] is a combining mark or the second half of a surrogate pair.
+ */
+internal fun isInsideCharacter(c: Char): Boolean {
+    if (Character.isLowSurrogate(c)) return true
+    return when (Character.getType(c).toByte()) {
+        Character.NON_SPACING_MARK, Character.COMBINING_SPACING_MARK, Character.ENCLOSING_MARK -> true
+        else -> false
+    }
 }
 
 /**

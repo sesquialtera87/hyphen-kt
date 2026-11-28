@@ -162,17 +162,18 @@ class Hyphenator private constructor(
             }
         }
 
-        // The gap before chars[i] is word offset i - 1
+        // The gap before chars[i] is word offset i - 1. A break is allowed by an odd value, but never inside
+        // a character: before a combining mark or between the two halves of a surrogate pair.
         val from = leftMin + 1
         val to = n - 1 - rightMin
 
         var count = 0
-        for (i in from..to) if (points[i] and 1 == 1) count++
+        for (i in from..to) if (points[i] and 1 == 1 && !isInsideCharacter(chars[i])) count++
         if (count == 0) return EMPTY
 
         val result = IntArray(count)
         var r = 0
-        for (i in from..to) if (points[i] and 1 == 1) result[r++] = i - 1
+        for (i in from..to) if (points[i] and 1 == 1 && !isInsideCharacter(chars[i])) result[r++] = i - 1
         return result
     }
 
