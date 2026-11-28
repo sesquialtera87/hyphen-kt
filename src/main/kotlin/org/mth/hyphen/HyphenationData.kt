@@ -27,7 +27,7 @@ import java.util.*
 /**
  * Immutable hyphenation rules of a language: minima, Liang patterns and the exceptions of TeX's `\hyphenation`.
  *
- * Instances are usually obtained from [TexPatterns]; [of] builds them from arbitrary patterns.
+ * Instances are usually obtained from [PatternLoader]; [of] builds them from arbitrary patterns.
  *
  * Patterns are stored grouped by length and concatenated (`3 → "a1bc2d..."`), which is far more compact than one
  * `String` per pattern. Exceptions are normalized (see [hyphenationKey]), de-duplicated (the last occurrence wins)

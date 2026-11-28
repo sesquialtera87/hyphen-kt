@@ -12,7 +12,7 @@ import java.io.StringReader
 import java.nio.file.Files
 import java.nio.file.Path
 
-class PlainPatternsTest {
+class TxtFormatTest {
 
     /**
      * The `.pat.txt` / `.hyp.txt` content equivalent to a `.tex` test resource, as hyph-utf8 generates it:
@@ -21,7 +21,7 @@ class PlainPatternsTest {
      */
     private fun plainFrom(texName: String): Pair<String, String> {
         val text = TestPatterns::class.java.getResource("/patterns/$texName")!!.readText()
-        val tex = TexPatternParser.parse(text)
+        val tex = PatternLoader.parseTex(text)
         val patterns = tex.patterns + tex.patterns.filter { '\'' in it }.map { it.replace('\'', '’') }
         return patterns.joinToString("\n", postfix = "\n") to
                 tex.exceptions.joinToString("\n", postfix = "\n") { it.toRawString() }
@@ -29,7 +29,7 @@ class PlainPatternsTest {
 
     @Test
     fun `one entry per line, blank and comment lines ignored`() {
-        val file = PlainPatterns.parseFile("﻿a1b\n\n% comment\n# comment\n  c1d e1f  \r\n.g1h\n")
+        val file = PatternLoader.parseTxt("﻿a1b\n\n% comment\n# comment\n  c1d e1f  \r\n.g1h\n")
         assertEquals(listOf("a1b", "c1d", "e1f", ".g1h"), file.patterns)
         assertNull(file.leftMin)
         assertNull(file.rightMin)
@@ -38,34 +38,34 @@ class PlainPatternsTest {
 
     @Test
     fun `exceptions are parsed and invalid ones reported`() {
-        val file = PlainPatterns.parseFile("a1b", "as-so-ciate\n\nTa-ble\n-bad\n")
+        val file = PatternLoader.parseTxt("a1b", "as-so-ciate\n\nTa-ble\n-bad\n")
         assertEquals(listOf("as-so-ciate", "ta-ble"), file.exceptions.map { it.toRawString() })
         assertEquals(1, file.warnings.size)
     }
 
     @Test
     fun `minima default to 2 and can be set`() {
-        val default = PlainPatterns.parse("a1b")
+        val default = PatternLoader.parseTxt("a1b").toData()
         assertEquals(2, default.leftMin)
         assertEquals(2, default.rightMin)
 
-        val custom = PlainPatterns.parse("a1b", leftMin = 1, rightMin = 3)
+        val custom = PatternLoader.parseTxt("a1b").toData(leftMin = 1, rightMin = 3)
         assertEquals(1, custom.leftMin)
         assertEquals(3, custom.rightMin)
 
-        assertThrows<IllegalArgumentException> { PlainPatterns.parse("a1b", leftMin = 0) }
+        assertThrows<IllegalArgumentException> { PatternLoader.parseTxt("a1b").toData(leftMin = 0) }
     }
 
     @Test
     fun `a file without patterns cannot be loaded`() {
-        assertThrows<IllegalArgumentException> { PlainPatterns.parse("") }
-        assertThrows<IllegalArgumentException> { PlainPatterns.parse("% only a comment\n\n", "ta-ble") }
+        assertThrows<IllegalArgumentException> { PatternLoader.parseTxt("").toData() }
+        assertThrows<IllegalArgumentException> { PatternLoader.parseTxt("% only a comment\n\n", "ta-ble").toData() }
     }
 
     @Test
     fun `Italian from plain files equals Italian from the TeX file`() {
         val (patterns, _) = plainFrom("hyph-it.tex")
-        val plain = PlainPatterns.parse(patterns, leftMin = 2, rightMin = 2)
+        val plain = PatternLoader.parseTxt(patterns).toData(leftMin = 2, rightMin = 2)
         val tex = TestPatterns.italian
 
         // The ’ variants collapse onto the ' patterns
@@ -80,7 +80,7 @@ class PlainPatternsTest {
     @Test
     fun `English from plain files equals English from the TeX file`() {
         val (patterns, exceptions) = plainFrom("hyph-en-us.tex")
-        val plain = PlainPatterns.parse(patterns, exceptions, leftMin = 2, rightMin = 3)
+        val plain = PatternLoader.parseTxt(patterns, exceptions).toData(leftMin = 2, rightMin = 3)
         val tex = TestPatterns.english
 
         assertEquals(tex.patternCount, plain.patternCount)
@@ -98,9 +98,9 @@ class PlainPatternsTest {
         val pat = dir.resolve("hyph-en-us.pat.txt").also { Files.writeString(it, patterns) }
         val hyp = dir.resolve("hyph-en-us.hyp.txt").also { Files.writeString(it, exceptions) }
 
-        val data = PlainPatterns.load(pat, hyp, leftMin = 2, rightMin = 3)
+        val data = PatternLoader.loadTxt(pat, hyp, leftMin = 2, rightMin = 3)
         assertEquals(14, data.exceptions.size)
-        assertEquals(0, PlainPatterns.load(pat).exceptions.size)
+        assertEquals(0, PatternLoader.loadTxt(pat).exceptions.size)
     }
 
     @Test
@@ -112,7 +112,7 @@ class PlainPatternsTest {
                 super.close()
             }
         }
-        PlainPatterns.load(stream("patterns", "a1b"), stream("exceptions", "ta-ble"))
+        PatternLoader.loadTxt(stream("patterns", "a1b"), stream("exceptions", "ta-ble"))
         assertEquals(listOf("patterns", "exceptions"), closed)
 
         var readerClosed = false
@@ -121,7 +121,7 @@ class PlainPatternsTest {
                 readerClosed = true
             }
         }
-        PlainPatterns.load(reader)
+        PatternLoader.loadTxt(reader)
         assertFalse(readerClosed)
     }
 

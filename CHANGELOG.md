@@ -8,17 +8,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `PlainPatterns` loads the plain-text pattern files of hyph-utf8 (`hyph-xx.pat.txt` and, optionally,
-  `hyph-xx.hyp.txt`) from a `Path`, `InputStream`, `Reader` or `String`. The minima are passed explicitly.
-- `DicPatterns` loads LibreOffice/libhyphen hyphenation dictionaries (`hyph_xx_YY.dic`) from a `Path`,
-  `InputStream` or `ByteArray`, reading the encoding and the minima from the file. Two-level compound
-  hyphenation (`NEXTLEVEL`) and non-standard hyphenation are not supported: only the second-level patterns are
-  used, non-standard rules are skipped, and both are reported as warnings.
+- `PatternLoader`, a single entry point for all pattern formats: `loadTex`, `loadTxt`, `loadDic`, the matching
+  `parse…` methods returning a `PatternFile` with its warnings, and `load`, which picks the format from the file name.
+- Plain-text pattern files of hyph-utf8 (`hyph-xx.pat.txt` and, optionally, `hyph-xx.hyp.txt`), from a `Path`,
+  `InputStream` or `Reader`. These files do not declare the minima, which default to 2.
+- LibreOffice/libhyphen hyphenation dictionaries (`hyph_xx_YY.dic`), from a `Path`, `InputStream` or `ByteArray`,
+  with the encoding and the minima read from the file. Two-level compound hyphenation (`NEXTLEVEL`) and
+  non-standard hyphenation are not supported: only the second-level patterns are used, non-standard rules are
+  skipped, and both are reported as warnings.
 
 ### Changed
 
+- `TexPatternFile` is renamed `PatternFile`, since it is now returned for every format.
 - Patterns that are identical after normalization (e.g. the `'` and `’` variants in the plain-text files, or Greek
   letters with oxia and with tonos) are kept once, so `HyphenationData.patternCount` counts distinct patterns.
+
+### Deprecated
+
+- `TexPatterns`, `TexPatternParser` and `TexPatternFile`: use `PatternLoader` and `PatternFile`. They still work
+  (from Kotlin, `TexPatternFile` is an alias of `PatternFile`; Java code must use `PatternFile`) and will be removed
+  in 1.0.
 
 ## [0.1.0] - 2026-11-28
 

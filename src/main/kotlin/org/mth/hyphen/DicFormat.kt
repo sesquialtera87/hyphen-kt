@@ -22,15 +22,11 @@
 
 package org.mth.hyphen
 
-import java.io.IOException
-import java.io.InputStream
 import java.nio.charset.Charset
-import java.nio.file.Files
-import java.nio.file.Path
 
 /**
- * Loads [HyphenationData] from the hyphenation dictionaries of LibreOffice and other libhyphen-based software
- * (`hyph_xx_YY.dic`).
+ * Parser for the hyphenation dictionaries of LibreOffice and other libhyphen-based software (`hyph_xx_YY.dic`).
+ * Used through [PatternLoader.loadDic] and [PatternLoader.parseDic].
  *
  * The format is:
  * - first line: the character encoding of the file (e.g. `UTF-8`, `ISO8859-1`, `microsoft-cp1251`);
@@ -38,64 +34,23 @@ import java.nio.file.Path
  * - Liang patterns, one per line, in TeX syntax (`.` as word boundary);
  * - comment lines starting with `%` or `#`.
  *
- * Two libhyphen extensions are not supported, and are reported in [TexPatternFile.warnings]:
+ * Two libhyphen extensions are not supported, and are reported in [PatternFile.warnings]:
  * - two-level hyphenation of compound words (`NEXTLEVEL`, `COMPOUNDLEFTHYPHENMIN`, `COMPOUNDRIGHTHYPHENMIN`):
  *   only the patterns of the second level, which hyphenate the word parts, are used;
  * - non-standard hyphenation, where a break changes letters (e.g. Hungarian `asszony` → `asz-szony`, written as
  *   `as5szon2y/sz=,2,1`): these rules are skipped entirely, so the standard patterns decide alone.
  * `NOHYPHEN` is ignored as well.
  *
- * ```kotlin
- * val english = DicPatterns.load(Path.of("/usr/share/hyphen/hyph_en_US.dic"))
- * ```
- *
  * @author Mattia Marelli
  */
-object DicPatterns {
+internal object DicFormat {
 
     /**
-     * Reads a `.dic` file.
-     *
-     * @param leftMin Overrides `LEFTHYPHENMIN`; if both are absent, `2` is used.
-     * @param rightMin Overrides `RIGHTHYPHENMIN`; if both are absent, `2` is used.
-     * @throws IOException if the file cannot be read.
-     * @throws IllegalArgumentException if the encoding is unknown, there are no patterns or a minimum is < 1.
-     */
-    @JvmStatic
-    @JvmOverloads
-    @Throws(IOException::class)
-    fun load(path: Path, leftMin: Int? = null, rightMin: Int? = null): HyphenationData =
-        parse(Files.readAllBytes(path), leftMin, rightMin)
-
-    /**
-     * Reads a `.dic` file from a stream. The stream is closed.
-     *
-     * @throws IOException if the stream cannot be read.
-     * @throws IllegalArgumentException if the encoding is unknown, there are no patterns or a minimum is < 1.
-     */
-    @JvmStatic
-    @JvmOverloads
-    @Throws(IOException::class)
-    fun load(stream: InputStream, leftMin: Int? = null, rightMin: Int? = null): HyphenationData =
-        parse(stream.use { it.readBytes() }, leftMin, rightMin)
-
-    /**
-     * Builds the data from the bytes of a `.dic` file.
-     *
-     * @throws IllegalArgumentException if the encoding is unknown, there are no patterns or a minimum is < 1.
-     */
-    @JvmStatic
-    @JvmOverloads
-    fun parse(bytes: ByteArray, leftMin: Int? = null, rightMin: Int? = null): HyphenationData =
-        parseFile(bytes).toData(leftMin, rightMin)
-
-    /**
-     * Parses the bytes of a `.dic` file without building [HyphenationData], e.g. to inspect the warnings.
+     * Parses the bytes of a `.dic` file.
      *
      * @throws IllegalArgumentException if the encoding declared on the first line is unknown.
      */
-    @JvmStatic
-    fun parseFile(bytes: ByteArray): TexPatternFile {
+    fun parse(bytes: ByteArray): PatternFile {
         var start = 0
         // UTF-8 byte order mark
         if (bytes.size >= 3 && bytes[0] == 0xEF.toByte() && bytes[1] == 0xBB.toByte() && bytes[2] == 0xBF.toByte()) {
@@ -113,8 +68,7 @@ object DicPatterns {
     /**
      * Parses the content of a `.dic` file already decoded, without its first line (the encoding declaration).
      */
-    @JvmStatic
-    fun parseContent(content: String): TexPatternFile {
+    fun parseContent(content: String): PatternFile {
         val warnings = ArrayList<String>()
         var patterns = ArrayList<String>()
         var leftMin: Int? = null
@@ -166,7 +120,7 @@ object DicPatterns {
             warnings += "Non-standard hyphenation is not supported: $nonStandard rules skipped"
         }
 
-        return TexPatternFile(patterns, emptyList(), leftMin, rightMin, warnings)
+        return PatternFile(patterns, emptyList(), leftMin, rightMin, warnings)
     }
 
     // ---------------------------------------------------------------------------------------------------------

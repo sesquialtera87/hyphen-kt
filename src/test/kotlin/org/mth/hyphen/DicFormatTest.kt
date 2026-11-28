@@ -11,13 +11,13 @@ import java.nio.charset.Charset
 import java.nio.file.Files
 import java.nio.file.Path
 
-class DicPatternsTest {
+class DicFormatTest {
 
     private fun dic(text: String, charset: Charset = Charsets.UTF_8) = text.trimIndent().toByteArray(charset)
 
     @Test
     fun `encoding line, keywords, comments and patterns`() {
-        val file = DicPatterns.parseFile(
+        val file = PatternLoader.parseDic(
             dic(
                 """
                 UTF-8
@@ -42,38 +42,38 @@ class DicPatternsTest {
     @Test
     fun `the declared encoding is used`() {
         val bytes = dic("ISO8859-1\n1ä\nö1\n", Charsets.ISO_8859_1)
-        assertEquals(listOf("1ä", "ö1"), DicPatterns.parseFile(bytes).patterns)
+        assertEquals(listOf("1ä", "ö1"), PatternLoader.parseDic(bytes).patterns)
 
         val cyrillic = dic("microsoft-cp1251\n1б\n", Charset.forName("windows-1251"))
-        assertEquals(listOf("1б"), DicPatterns.parseFile(cyrillic).patterns)
+        assertEquals(listOf("1б"), PatternLoader.parseDic(cyrillic).patterns)
 
         val koi = dic("KOI8-R\n1ж\n", Charset.forName("KOI8-R"))
-        assertEquals(listOf("1ж"), DicPatterns.parseFile(koi).patterns)
+        assertEquals(listOf("1ж"), PatternLoader.parseDic(koi).patterns)
     }
 
     @Test
     fun `encoding names in libhyphen style`() {
-        assertEquals(Charsets.ISO_8859_1, DicPatterns.charsetOf("ISO8859-1"))
-        assertEquals(Charset.forName("ISO-8859-15"), DicPatterns.charsetOf("ISO8859-15"))
-        assertEquals(Charset.forName("windows-1250"), DicPatterns.charsetOf("microsoft-cp1250"))
-        assertEquals(Charsets.UTF_8, DicPatterns.charsetOf("UTF-8"))
+        assertEquals(Charsets.ISO_8859_1, DicFormat.charsetOf("ISO8859-1"))
+        assertEquals(Charset.forName("ISO-8859-15"), DicFormat.charsetOf("ISO8859-15"))
+        assertEquals(Charset.forName("windows-1250"), DicFormat.charsetOf("microsoft-cp1250"))
+        assertEquals(Charsets.UTF_8, DicFormat.charsetOf("UTF-8"))
     }
 
     @Test
     fun `unknown or missing encodings are rejected`() {
-        assertThrows<IllegalArgumentException> { DicPatterns.parseFile(dic("NO-SUCH-CHARSET\na1b\n")) }
-        assertThrows<IllegalArgumentException> { DicPatterns.parseFile(dic("\na1b\n")) }
+        assertThrows<IllegalArgumentException> { PatternLoader.parseDic(dic("NO-SUCH-CHARSET\na1b\n")) }
+        assertThrows<IllegalArgumentException> { PatternLoader.parseDic(dic("\na1b\n")) }
     }
 
     @Test
     fun `a byte order mark before the encoding is skipped`() {
         val bytes = byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte()) + dic("UTF-8\na1b\n")
-        assertEquals(listOf("a1b"), DicPatterns.parseFile(bytes).patterns)
+        assertEquals(listOf("a1b"), PatternLoader.parseDic(bytes).patterns)
     }
 
     @Test
     fun `only the second level of two-level dictionaries is used`() {
-        val file = DicPatterns.parseFile(
+        val file = PatternLoader.parseDic(
             dic(
                 """
                 ISO8859-1
@@ -97,14 +97,14 @@ class DicPatternsTest {
 
     @Test
     fun `non-standard rules are skipped entirely`() {
-        val file = DicPatterns.parseFile(dic("UTF-8\nas5szon2y/sz=,2,1\nzuc1ker/k=k,3,2\na1b\n"))
+        val file = PatternLoader.parseDic(dic("UTF-8\nas5szon2y/sz=,2,1\nzuc1ker/k=k,3,2\na1b\n"))
         assertEquals(listOf("a1b"), file.patterns)
         assertEquals(listOf("Non-standard hyphenation is not supported: 2 rules skipped"), file.warnings)
     }
 
     @Test
     fun `unknown keywords and invalid minima are reported`() {
-        val file = DicPatterns.parseFile(dic("UTF-8\nLEFTHYPHENMIN x\nFOOBAR 3\na1b\n"))
+        val file = PatternLoader.parseDic(dic("UTF-8\nLEFTHYPHENMIN x\nFOOBAR 3\na1b\n"))
         assertNull(file.leftMin)
         assertEquals(listOf("a1b"), file.patterns)
         assertEquals(2, file.warnings.size)
@@ -113,25 +113,25 @@ class DicPatternsTest {
     @Test
     fun `minima from the file, overridable, default 2`() {
         val bytes = dic("UTF-8\nLEFTHYPHENMIN 1\na1b\n")
-        val data = DicPatterns.parse(bytes)
+        val data = PatternLoader.parseDic(bytes).toData()
         assertEquals(1, data.leftMin)
         assertEquals(2, data.rightMin)
 
-        val overridden = DicPatterns.parse(bytes, leftMin = 3, rightMin = 4)
+        val overridden = PatternLoader.parseDic(bytes).toData(leftMin = 3, rightMin = 4)
         assertEquals(3, overridden.leftMin)
         assertEquals(4, overridden.rightMin)
     }
 
     @Test
     fun `a dictionary without patterns cannot be loaded`() {
-        assertThrows<IllegalArgumentException> { DicPatterns.parse(dic("UTF-8\nLEFTHYPHENMIN 2\n")) }
+        assertThrows<IllegalArgumentException> { PatternLoader.parseDic(dic("UTF-8\nLEFTHYPHENMIN 2\n")).toData() }
     }
 
     @Test
     fun `patterns from a dic file hyphenate like the same patterns from a TeX file`() {
-        val tex = TexPatternParser.parse(TestPatterns::class.java.getResource("/patterns/hyph-it.tex")!!.readText())
+        val tex = PatternLoader.parseTex(TestPatterns::class.java.getResource("/patterns/hyph-it.tex")!!.readText())
         val bytes = ("UTF-8\nLEFTHYPHENMIN 2\nRIGHTHYPHENMIN 2\n" + tex.patterns.joinToString("\n")).toByteArray()
-        val fromDic = Hyphenator.of(DicPatterns.parse(bytes))
+        val fromDic = Hyphenator.of(PatternLoader.parseDic(bytes).toData())
         val fromTex = Hyphenator.of(TestPatterns.italian)
 
         for (word in listOf("allegro", "improvviso", "dell'anima", "quest'anno", "straordinario", "canzone")) {
@@ -142,7 +142,7 @@ class DicPatternsTest {
     @Test
     fun `loading from a path and from a stream`(@TempDir dir: Path) {
         val file = dir.resolve("hyph_xx.dic").also { Files.write(it, dic("ISO8859-1\nLEFTHYPHENMIN 1\n1ä\n", Charsets.ISO_8859_1)) }
-        assertEquals(listOf("1ä"), DicPatterns.load(file).patterns().toList())
+        assertEquals(listOf("1ä"), PatternLoader.loadDic(file).patterns().toList())
 
         var closed = false
         val stream = object : ByteArrayInputStream(dic("UTF-8\na1b\n")) {
@@ -151,7 +151,7 @@ class DicPatternsTest {
                 super.close()
             }
         }
-        DicPatterns.load(stream)
+        PatternLoader.loadDic(stream)
         assertTrue(closed)
     }
 }

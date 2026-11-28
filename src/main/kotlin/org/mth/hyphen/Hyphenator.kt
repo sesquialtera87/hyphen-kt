@@ -40,7 +40,7 @@ import java.util.concurrent.ConcurrentHashMap
  * pattern trie is built once and shared.
  *
  * ```kotlin
- * val hyphenator = Hyphenator.builder(TexPatterns.load(Path.of("hyph-it.tex")))
+ * val hyphenator = Hyphenator.builder(PatternLoader.loadTex(Path.of("hyph-it.tex")))
  *     .exceptions(myExceptions)
  *     .build()
  * hyphenator.hyphenate("allegro")   // [al, le, gro]
