@@ -4,7 +4,7 @@
 
 Hyphenation for Kotlin and Java with the Liang algorithm used by TeX.
 
-- Loads TeX hyphenation pattern files (`hyph-xx.tex` from [hyph-utf8](https://github.com/hyphenation/tex-hyphen)) and their plain-text versions (`.pat.txt`, `.hyp.txt`) from a path, a stream or a string
+- Loads TeX hyphenation pattern files (`hyph-xx.tex` from [hyph-utf8](https://github.com/hyphenation/tex-hyphen)) and their plain-text versions (`.pat.txt`, `.hyp.txt`), as well as LibreOffice hyphenation dictionaries (`.dic`)
 - Exceptions supplied by your application, with priority over the patterns
 - Hyphenation of running text, with a configurable hyphenation sign
 - Unicode-aware: text in decomposed form is normalized (NFC), offsets always refer to the original text, and a break never splits a character
@@ -129,7 +129,15 @@ val english = PlainPatterns.load(
 )
 ```
 
-**Licensing.** Each pattern file has its own license, often different from this library's (LPPL, MIT and others). If you distribute pattern files with your application, check the license stated in each file.
+LibreOffice hyphenation dictionaries (`hyph_xx_YY.dic`, also used by other libhyphen-based software) can be loaded too; the encoding and the minima are read from the file:
+
+```kotlin
+val english = DicPatterns.load(Path.of("hyph_en_US.dic"))
+```
+
+Two libhyphen extensions are not supported and are reported in `DicPatterns.parseFile(...).warnings`: two-level hyphenation of compound words (`NEXTLEVEL`; only the second-level patterns are used, which lowers the quality of the German dictionary, so prefer hyph-utf8 for German) and non-standard hyphenation that changes letters (e.g. Hungarian `asz-szony`; those rules are skipped).
+
+**Licensing.** Each pattern file or dictionary has its own license, often different from this library's (LPPL, MIT and others). If you distribute pattern files with your application, check the license stated in each file.
 
 ## License
 

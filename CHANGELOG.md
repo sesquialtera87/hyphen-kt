@@ -10,6 +10,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `PlainPatterns` loads the plain-text pattern files of hyph-utf8 (`hyph-xx.pat.txt` and, optionally,
   `hyph-xx.hyp.txt`) from a `Path`, `InputStream`, `Reader` or `String`. The minima are passed explicitly.
+- `DicPatterns` loads LibreOffice/libhyphen hyphenation dictionaries (`hyph_xx_YY.dic`) from a `Path`,
+  `InputStream` or `ByteArray`, reading the encoding and the minima from the file. Two-level compound
+  hyphenation (`NEXTLEVEL`) and non-standard hyphenation are not supported: only the second-level patterns are
+  used, non-standard rules are skipped, and both are reported as warnings.
 
 ### Changed
 
