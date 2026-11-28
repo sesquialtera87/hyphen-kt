@@ -27,27 +27,41 @@ package org.mth.hyphen
  *
  * An exception with no [locations] is valid and means "never hyphenate this word" (as in TeX's `\hyphenation`).
  *
- * @param word The unhyphenated word, in any case: it is normalized (see [hyphenationKey]).
- * @param locations Strictly increasing offsets in `1 until word.length` where a break is allowed; a break cannot
- * precede a combining mark or split a surrogate pair.
+ * @param word The unhyphenated word, in any case and Unicode form: it is normalized to NFC and lower-cased
+ * (see [hyphenationKey]).
+ * @param locations Strictly increasing offsets in `1 until word.length` of the word as passed, where a break is
+ * allowed; a break cannot precede a combining mark or split a surrogate pair.
  * @author Mattia Marelli
  */
 class HyphenationException(word: String, locations: IntArray) {
 
     /**
-     * The normalized, unhyphenated word.
+     * The normalized (NFC, lower-case), unhyphenated word.
      */
-    val word: String = hyphenationKey(word)
+    val word: String
 
-    private val offsets: IntArray = locations.copyOf()
+    private val offsets: IntArray
 
     init {
         require(word.isNotEmpty()) { "Exception word cannot be empty" }
         var previous = 0
-        for (offset in offsets) {
+        for (offset in locations) {
             require(offset > previous && offset < word.length) { "Invalid break offsets for '$word'" }
             require(!isInsideCharacter(word[offset])) { "Break inside a character in '$word' at $offset" }
             previous = offset
+        }
+
+        val nfc = Nfc.of(word)
+        if (nfc == null) {
+            this.word = hyphenationKey(word)
+            this.offsets = locations.copyOf()
+        } else {
+            this.word = hyphenationKey(nfc.text)
+            this.offsets = IntArray(locations.size) { i ->
+                val mapped = nfc.offsetToNormalized(locations[i])
+                require(mapped > 0) { "Break inside a character in '$word' at ${locations[i]}" }
+                mapped
+            }
         }
     }
 
@@ -67,12 +81,17 @@ class HyphenationException(word: String, locations: IntArray) {
     fun hyphenate(): List<String> = split(word)
 
     /**
-     * Splits [original] using this exception's break offsets. [original] must have the same length
-     * as [word]; it is typically the same word with its original capitalization.
+     * Splits [original] using this exception's break offsets. [original] is typically the same word with its
+     * original capitalization, in any Unicode form; its NFC form must have the same length as [word].
      */
     fun split(original: String): List<String> {
-        require(original.length == word.length) { "'$original' does not match '$word'" }
-        return splitAt(original, offsets)
+        val nfc = Nfc.of(original)
+        if (nfc == null) {
+            require(original.length == word.length) { "'$original' does not match '$word'" }
+            return splitAt(original, offsets)
+        }
+        require(nfc.text.length == word.length) { "'$original' does not match '$word'" }
+        return splitAt(original, nfc.offsetsToOriginal(offsets))
     }
 
     /**
@@ -107,7 +126,7 @@ class HyphenationException(word: String, locations: IntArray) {
          */
         @JvmStatic
         fun parse(raw: String): HyphenationException {
-            val trimmed = raw.trim()
+            val trimmed = Nfc.normalize(raw.trim())
             val word = StringBuilder(trimmed.length)
             val locations = IntArrayList(4)
 
@@ -139,7 +158,8 @@ internal fun normalizeChar(c: Char): Char = when (c) {
 
 /**
  * The normalized form of [word] used to match patterns and exceptions: lower-cased one UTF-16 unit at a time and
- * with typographic apostrophes replaced by `'`.
+ * with typographic apostrophes replaced by `'`. It does not change the Unicode form: [Hyphenator] normalizes words
+ * to NFC before computing the key.
  *
  * Unlike [String.lowercase] this never changes the length of the string (e.g. `"İ"`) and does not depend on
  * the default locale (e.g. Turkish `"I"` → `"ı"`), so offsets computed on the key are valid on the original word.

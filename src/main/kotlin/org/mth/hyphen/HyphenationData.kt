@@ -98,7 +98,7 @@ class HyphenationData private constructor(
          * Builds the data from patterns and exceptions.
          *
          * @param patterns Liang patterns in TeX syntax (`.` as word boundary; `_` is accepted too), e.g. `".ab3c"`.
-         * They are normalized like the words to hyphenate (see [hyphenationKey]).
+         * They are normalized like the words to hyphenate: Unicode NFC, then [hyphenationKey].
          * @param exceptions Exceptions; duplicates are resolved in favour of the last one.
          * @throws IllegalArgumentException if there are no patterns or the minima are < 1.
          */
@@ -111,8 +111,9 @@ class HyphenationData private constructor(
             exceptions: Iterable<HyphenationException> = emptyList(),
         ): HyphenationData {
             val grouped = HashMap<Int, StringBuilder>()
-            for (pattern in patterns) {
-                if (pattern.isEmpty()) continue
+            for (raw in patterns) {
+                if (raw.isEmpty()) continue
+                val pattern = normalizePattern(raw)
                 val chars = CharArray(pattern.length) { i ->
                     val c = pattern[i]
                     if (c == '.') BOUNDARY else normalizeChar(c)
@@ -132,6 +133,36 @@ class HyphenationData private constructor(
                 Collections.unmodifiableList(byWord.values.sortedBy { it.word }),
                 null,
             )
+        }
+
+        /**
+         * Brings the letters of a pattern to NFC, keeping each value in the corresponding gap. Values that fall inside
+         * a character (between a letter and its combining marks) are dropped: no break is allowed there anyway.
+         */
+        internal fun normalizePattern(pattern: String): String {
+            val letters = StringBuilder(pattern.length)
+            for (c in pattern) if (c !in '0'..'9') letters.append(c)
+            val nfc = Nfc.of(letters.toString()) ?: return pattern
+
+            // gaps[k] = value before the k-th letter, -1 if absent
+            val gaps = IntArray(letters.length + 1) { -1 }
+            var k = 0
+            for (c in pattern) if (c in '0'..'9') gaps[k] = c - '0' else k++
+
+            val text = nfc.text
+            val newGaps = IntArray(text.length + 1) { -1 }
+            for (i in gaps.indices) {
+                if (gaps[i] < 0) continue
+                val mapped = nfc.offsetToNormalized(i)
+                if (mapped >= 0) newGaps[mapped] = maxOf(newGaps[mapped], gaps[i])
+            }
+
+            val sb = StringBuilder(pattern.length)
+            for (i in 0..text.length) {
+                if (newGaps[i] >= 0) sb.append('0' + newGaps[i])
+                if (i < text.length) sb.append(text[i])
+            }
+            return sb.toString()
         }
 
         /**

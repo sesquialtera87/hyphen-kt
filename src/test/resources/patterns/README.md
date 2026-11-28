@@ -9,3 +9,4 @@ They are not part of the library jar.
 | `hyph-it.tex` | Italian | LPPL 1.3 or later, or MIT |
 | `hyph-en-us.tex` | English (US) | Permissive notice: copying and distribution permitted provided the copyright notice is preserved |
 | `hyph-la-x-liturgic.tex` | Liturgical Latin | MIT |
+| `hyph-el-monoton.tex` | Modern Greek (monotonic) | LPPL or MIT |

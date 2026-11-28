@@ -7,6 +7,7 @@ Hyphenation for Kotlin and Java with the Liang algorithm used by TeX.
 - Loads TeX hyphenation pattern files (`hyph-xx.tex` from [hyph-utf8](https://github.com/hyphenation/tex-hyphen)) from a path, a stream or a string
 - Exceptions supplied by your application, with priority over the patterns
 - Hyphenation of running text, with a configurable hyphenation sign
+- Unicode-aware: text in decomposed form is normalized (NFC), offsets always refer to the original text, and a break never splits a character
 - Immutable, thread-safe hyphenators; no global state
 - No dependencies besides the Kotlin standard library; Java 17+
 
