@@ -6,7 +6,7 @@
 
     <groupId>org.mth</groupId>
     <artifactId>hyphen-kt</artifactId>
-    <version>0.2.0-SNAPSHOT</version>
+    <version>0.2.0</version>
     <packaging>jar</packaging>
 
     <name>hyphen-kt</name>
