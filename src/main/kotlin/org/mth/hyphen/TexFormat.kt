@@ -22,129 +22,9 @@
 
 package org.mth.hyphen
 
-import java.io.IOException
-import java.io.InputStream
-import java.io.Reader
-import java.nio.charset.Charset
-import java.nio.charset.StandardCharsets
-import java.nio.file.Files
-import java.nio.file.Path
-
 /**
- * Loads [HyphenationData] from TeX hyphenation pattern files, such as the `hyph-xx.tex` files of the
- * [hyph-utf8](https://github.com/hyphenation/tex-hyphen) project.
- *
- * ```kotlin
- * val italian = TexPatterns.load(Path.of("hyph-it.tex"))
- * val latin = TexPatterns.load(Path.of("hyph-la-x-liturgic.tex"), leftMin = 1, rightMin = 1)
- * ```
- *
- * The minima are taken, in order of priority, from the `leftMin`/`rightMin` arguments, from the file
- * (see [TexPatternParser]) and finally default to `2`.
- *
- * Invalid entries are skipped; use [TexPatternParser.parse] to inspect the [TexPatternFile.warnings].
- *
- * @author Mattia Marelli
- */
-object TexPatterns {
-
-    /**
-     * Reads a `.tex` file (UTF-8 by default).
-     *
-     * @throws IOException if the file cannot be read.
-     * @throws IllegalArgumentException if the file contains no patterns or a minimum is < 1.
-     */
-    @JvmStatic
-    @JvmOverloads
-    @Throws(IOException::class)
-    fun load(
-        path: Path,
-        leftMin: Int? = null,
-        rightMin: Int? = null,
-        charset: Charset = StandardCharsets.UTF_8,
-    ): HyphenationData = TexPatternParser.parse(Files.readString(path, charset)).toData(leftMin, rightMin)
-
-    /**
-     * Reads a `.tex` file from a stream (UTF-8 by default). The stream is closed.
-     *
-     * @throws IOException if the stream cannot be read.
-     * @throws IllegalArgumentException if the file contains no patterns or a minimum is < 1.
-     */
-    @JvmStatic
-    @JvmOverloads
-    @Throws(IOException::class)
-    fun load(
-        stream: InputStream,
-        leftMin: Int? = null,
-        rightMin: Int? = null,
-        charset: Charset = StandardCharsets.UTF_8,
-    ): HyphenationData = stream.reader(charset).use { load(it, leftMin, rightMin) }
-
-    /**
-     * Reads a `.tex` file from [reader]. The reader is not closed.
-     *
-     * @throws IOException if the reader fails.
-     * @throws IllegalArgumentException if the file contains no patterns or a minimum is < 1.
-     */
-    @JvmStatic
-    @JvmOverloads
-    @Throws(IOException::class)
-    fun load(reader: Reader, leftMin: Int? = null, rightMin: Int? = null): HyphenationData =
-        parse(reader.readText(), leftMin, rightMin)
-
-    /**
-     * Parses the content of a `.tex` file.
-     *
-     * @throws IllegalArgumentException if the content contains no patterns or a minimum is < 1.
-     */
-    @JvmStatic
-    @JvmOverloads
-    fun parse(content: String, leftMin: Int? = null, rightMin: Int? = null): HyphenationData =
-        TexPatternParser.parse(content).toData(leftMin, rightMin)
-}
-
-/**
- * The content of a TeX hyphenation file.
- *
- * @property patterns Liang patterns in TeX syntax (`.` as word boundary), e.g. `".ab3c"`.
- * @property exceptions The valid entries of `\hyphenation{…}`.
- * @property leftMin Minimum left fragment declared by the file, or `null` if not declared.
- * @property rightMin Minimum right fragment declared by the file, or `null` if not declared.
- * @property warnings Entries that were skipped and why.
- */
-data class TexPatternFile(
-    val patterns: List<String>,
-    val exceptions: List<HyphenationException>,
-    val leftMin: Int?,
-    val rightMin: Int?,
-    val warnings: List<String>,
-) {
-    /**
-     * Converts into [HyphenationData].
-     *
-     * @param leftMin Overrides [TexPatternFile.leftMin]; if both are absent, `2` is used.
-     * @param rightMin Overrides [TexPatternFile.rightMin]; if both are absent, `2` is used.
-     * @throws IllegalArgumentException if there are no patterns or a minimum is < 1.
-     */
-    @JvmOverloads
-    fun toData(leftMin: Int? = null, rightMin: Int? = null): HyphenationData {
-        require(patterns.isNotEmpty()) { "No patterns found" }
-        return HyphenationData.of(
-            leftMin ?: this.leftMin ?: DEFAULT_MIN,
-            rightMin ?: this.rightMin ?: DEFAULT_MIN,
-            patterns,
-            exceptions,
-        )
-    }
-
-    private companion object {
-        const val DEFAULT_MIN = 2
-    }
-}
-
-/**
- * Parser for TeX hyphenation pattern files, primarily the UTF-8 files of hyph-utf8, but also tolerant of
- * classic 8-bit-era files.
+ * Parser for TeX hyphenation pattern files, primarily the UTF-8 files of hyph-utf8 (`hyph-xx.tex`), but also tolerant
+ * of classic 8-bit-era files. Used through [PatternLoader.loadTex] and [PatternLoader.parseTex].
  *
  * Supported syntax:
  * - `\patterns{…}` and `\hyphenation{…}` blocks (any number of them), entries separated by whitespace;
@@ -155,17 +35,16 @@ data class TexPatternFile(
  *   which take precedence.
  *
  * Other TeX commands (`\message`, `\lccode`, …) are ignored. Entries still containing a backslash or a brace after
- * decoding (e.g. `\'e` accents) and malformed exceptions are skipped and reported in [TexPatternFile.warnings].
+ * decoding (e.g. `\'e` accents) and malformed exceptions are skipped and reported in [PatternFile.warnings].
  *
  * @author Mattia Marelli
  */
-object TexPatternParser {
+internal object TexFormat {
 
     /**
      * Parses the content of a TeX hyphenation file.
      */
-    @JvmStatic
-    fun parse(content: String): TexPatternFile {
+    fun parse(content: String): PatternFile {
         val warnings = ArrayList<String>()
         val (metaLeft, metaRight) = parseHyphenMins(content)
         val body = decodeCaretNotation(stripComments(content))
@@ -192,24 +71,8 @@ object TexPatternParser {
             }
         }
 
-        return TexPatternFile(patterns, exceptions, left, right, warnings)
+        return PatternFile(patterns, exceptions, left, right, warnings)
     }
-
-    /**
-     * Reads and parses a file (UTF-8 by default).
-     */
-    @JvmStatic
-    @JvmOverloads
-    @Throws(IOException::class)
-    fun parse(path: Path, charset: Charset = StandardCharsets.UTF_8): TexPatternFile =
-        parse(Files.readString(path, charset))
-
-    /**
-     * Reads and parses the whole content of [reader]. The reader is not closed.
-     */
-    @JvmStatic
-    @Throws(IOException::class)
-    fun parse(reader: Reader): TexPatternFile = parse(reader.readText())
 
     // ---------------------------------------------------------------------------------------------------------
 

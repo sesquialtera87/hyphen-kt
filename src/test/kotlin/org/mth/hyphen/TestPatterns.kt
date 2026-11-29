@@ -7,7 +7,7 @@ internal object TestPatterns {
 
     fun load(name: String, leftMin: Int? = null, rightMin: Int? = null): HyphenationData {
         val stream = requireNotNull(TestPatterns::class.java.getResourceAsStream("/patterns/$name")) { "Missing $name" }
-        return TexPatterns.load(stream, leftMin, rightMin)
+        return PatternLoader.loadTex(stream, leftMin, rightMin)
     }
 
     /** hyph-it.tex, minima 2/2 from the file. */

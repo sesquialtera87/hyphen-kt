@@ -13,11 +13,11 @@ import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Path
 
-class TexPatternParserTest {
+class TexFormatTest {
 
     @Test
     fun `patterns and exceptions are read from their blocks`() {
-        val file = TexPatternParser.parse(
+        val file = PatternLoader.parseTex(
             """
             \patterns{ .ab1c 2d1e
               f1g }
@@ -31,14 +31,14 @@ class TexPatternParserTest {
 
     @Test
     fun `several blocks are concatenated`() {
-        val file = TexPatternParser.parse("\\patterns{a1b}\n\\patterns{c1d}\n\\hyphenation{x-y}\\hyphenation{z-w}")
+        val file = PatternLoader.parseTex("\\patterns{a1b}\n\\patterns{c1d}\n\\hyphenation{x-y}\\hyphenation{z-w}")
         assertEquals(listOf("a1b", "c1d"), file.patterns)
         assertEquals(2, file.exceptions.size)
     }
 
     @Test
     fun `comments are ignored`() {
-        val file = TexPatternParser.parse(
+        val file = PatternLoader.parseTex(
             """
             % \patterns{z1z}
             \patterns{ a1b % c1d
@@ -50,18 +50,18 @@ class TexPatternParserTest {
 
     @Test
     fun `commands with a longer name are not blocks`() {
-        assertTrue(TexPatternParser.parse("\\patternsx{a1b}").patterns.isEmpty())
+        assertTrue(PatternLoader.parseTex("\\patternsx{a1b}").patterns.isEmpty())
     }
 
     @Test
     fun `caret notation is decoded`() {
-        val file = TexPatternParser.parse("\\patterns{1^^e8 ^^^^00e0a1}")
+        val file = PatternLoader.parseTex("\\patterns{1^^e8 ^^^^00e0a1}")
         assertEquals(listOf("1è", "àa1"), file.patterns)
     }
 
     @Test
     fun `unsupported and invalid entries are skipped with a warning`() {
-        val file = TexPatternParser.parse("\\patterns{a1b \\'e1 c\\%1} \\hyphenation{ok-ay -bad}")
+        val file = PatternLoader.parseTex("\\patterns{a1b \\'e1 c\\%1} \\hyphenation{ok-ay -bad}")
         assertEquals(listOf("a1b"), file.patterns)
         assertEquals(listOf("ok-ay"), file.exceptions.map { it.toRawString() })
         assertEquals(3, file.warnings.size)
@@ -69,14 +69,14 @@ class TexPatternParserTest {
 
     @Test
     fun `an unterminated block is reported`() {
-        val file = TexPatternParser.parse("\\patterns{a1b")
+        val file = PatternLoader.parseTex("\\patterns{a1b")
         assertTrue(file.patterns.isEmpty())
         assertTrue(file.warnings.single().contains("Unterminated"))
     }
 
     @Test
     fun `minima from the typesetting section`() {
-        val file = TexPatternParser.parse(
+        val file = PatternLoader.parseTex(
             """
             % hyphenmins:
             %     typesetting:
@@ -91,7 +91,7 @@ class TexPatternParserTest {
 
     @Test
     fun `typesetting takes priority over generation`() {
-        val file = TexPatternParser.parse(
+        val file = PatternLoader.parseTex(
             """
             % hyphenmins:
             %     generation:
@@ -108,28 +108,28 @@ class TexPatternParserTest {
 
     @Test
     fun `generation is used when it is the only section`() {
-        val file = TexPatternParser.parse("% hyphenmins:\n%     generation:\n%         left: 1\n%         right: 1\n")
+        val file = PatternLoader.parseTex("% hyphenmins:\n%     generation:\n%         left: 1\n%         right: 1\n")
         assertEquals(1, file.leftMin)
         assertEquals(1, file.rightMin)
     }
 
     @Test
     fun `minima without sections`() {
-        val file = TexPatternParser.parse("% hyphenmins:\n%   left: 1\n%   right: 4\n")
+        val file = PatternLoader.parseTex("% hyphenmins:\n%   left: 1\n%   right: 4\n")
         assertEquals(1, file.leftMin)
         assertEquals(4, file.rightMin)
     }
 
     @Test
     fun `the metadata block ends at the next key`() {
-        val file = TexPatternParser.parse("% hyphenmins:\n%   left: 1\n% other:\n%   right: 9\n")
+        val file = PatternLoader.parseTex("% hyphenmins:\n%   left: 1\n% other:\n%   right: 9\n")
         assertEquals(1, file.leftMin)
         assertNull(file.rightMin)
     }
 
     @Test
     fun `TeX commands take priority over the metadata`() {
-        val file = TexPatternParser.parse(
+        val file = PatternLoader.parseTex(
             "% hyphenmins:\n%   left: 2\n%   right: 2\n\\lefthyphenmin=3 \\righthyphenmin 4\n\\patterns{a1b}"
         )
         assertEquals(3, file.leftMin)
@@ -138,7 +138,7 @@ class TexPatternParserTest {
 
     @Test
     fun `no minima declared`() {
-        val file = TexPatternParser.parse("\\patterns{a1b}")
+        val file = PatternLoader.parseTex("\\patterns{a1b}")
         assertNull(file.leftMin)
         assertNull(file.rightMin)
         val data = file.toData()
@@ -148,7 +148,7 @@ class TexPatternParserTest {
 
     @Test
     fun `explicit minima override the file`() {
-        val file = TexPatternParser.parse("\\lefthyphenmin=3 \\patterns{a1b}")
+        val file = PatternLoader.parseTex("\\lefthyphenmin=3 \\patterns{a1b}")
         val data = file.toData(rightMin = 1)
         assertEquals(3, data.leftMin)
         assertEquals(1, data.rightMin)
@@ -157,8 +157,8 @@ class TexPatternParserTest {
 
     @Test
     fun `a file without patterns cannot be loaded`() {
-        assertThrows<IllegalArgumentException> { TexPatterns.parse("\\hyphenation{ta-ble}") }
-        assertThrows<IllegalArgumentException> { TexPatterns.parse("") }
+        assertThrows<IllegalArgumentException> { PatternLoader.parseTex("\\hyphenation{ta-ble}").toData() }
+        assertThrows<IllegalArgumentException> { PatternLoader.parseTex("").toData() }
     }
 
     @Test
@@ -166,9 +166,9 @@ class TexPatternParserTest {
         val file = dir.resolve("latin1.tex")
         Files.writeString(file, "\\patterns{1è}", StandardCharsets.ISO_8859_1)
 
-        val data = TexPatterns.load(file, charset = StandardCharsets.ISO_8859_1)
+        val data = PatternLoader.loadTex(file, charset = StandardCharsets.ISO_8859_1)
         assertEquals(listOf("1è"), data.patterns().toList())
-        assertEquals(listOf("1è"), TexPatternParser.parse(file, StandardCharsets.ISO_8859_1).patterns)
+        assertEquals(listOf("1è"), PatternLoader.parseTex(file, StandardCharsets.ISO_8859_1).patterns)
     }
 
     @Test
@@ -180,7 +180,7 @@ class TexPatternParserTest {
                 super.close()
             }
         }
-        TexPatterns.load(stream)
+        PatternLoader.loadTex(stream)
         assertTrue(closed)
     }
 
@@ -192,7 +192,7 @@ class TexPatternParserTest {
                 closed = true
             }
         }
-        TexPatterns.load(reader, 1, 1)
+        PatternLoader.loadTex(reader, 1, 1)
         assertFalse(closed)
     }
 
@@ -200,7 +200,7 @@ class TexPatternParserTest {
     fun `real files are parsed without warnings`() {
         for (name in listOf("hyph-it.tex", "hyph-en-us.tex", "hyph-la-x-liturgic.tex")) {
             val text = TestPatterns::class.java.getResource("/patterns/$name")!!.readText()
-            val file = TexPatternParser.parse(text)
+            val file = PatternLoader.parseTex(text)
             assertTrue(file.warnings.isEmpty(), "$name: ${file.warnings}")
             assertTrue(file.patterns.isNotEmpty(), name)
         }
