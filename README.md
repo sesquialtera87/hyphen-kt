@@ -26,11 +26,11 @@ The library is not published to Maven Central yet. You can use it through [JitPa
 <dependency>
     <groupId>com.github.sesquialtera87</groupId>
     <artifactId>hyphen-kt</artifactId>
-    <version>v0.1.0</version>
+    <version>v0.2.0</version>
 </dependency>
 ```
 
-or build it locally with `mvn install` and depend on `org.mth:hyphen-kt:0.1.0`.
+or build it locally with `mvn install` and depend on `org.mth:hyphen-kt:0.2.0`.
 
 See the [changelog](CHANGELOG.md) for what changed in each version.
 

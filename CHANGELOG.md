@@ -6,6 +6,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-11-29
+
 ### Added
 
 - `PatternLoader`, a single entry point for all pattern formats: `loadTex`, `loadTxt`, `loadDic`, the matching
@@ -57,5 +59,6 @@ Compared with the code in JLilyEditor:
 - Exceptions did not match capitalized words.
 - Exceptions with leading, trailing or consecutive hyphens were accepted and produced empty syllables.
 
-[Unreleased]: https://github.com/sesquialtera87/hyphen-kt/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/sesquialtera87/hyphen-kt/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/sesquialtera87/hyphen-kt/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/sesquialtera87/hyphen-kt/releases/tag/v0.1.0
